@@ -56,6 +56,12 @@ describe('parseShoppingList', () => {
     expect(r.items.some((i) => i.name === '')).toBe(false);
   });
 
+  it('a blank line right after a store heading does not turn the first item into a store', () => {
+    const x = parseShoppingList('コストコ\n\nカットキャベツ\nさつまいも\n\n薬局\n- [x] 喉薬');
+    expect(x.stores).toEqual(['コストコ', '薬局']);
+    expect(x.items.map((i) => [i.name, i.stores[0]])).toEqual([['カットキャベツ', 'コストコ'], ['さつまいも', 'コストコ'], ['喉薬', '薬局']]);
+  });
+
   it('known stores are recognised even without a blank line before them', () => {
     const x = parseShoppingList('コストコ\n柔軟剤\n薬局\n喉薬', ['薬局']);
     expect(x.stores).toEqual(['コストコ', '薬局']);

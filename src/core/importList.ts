@@ -7,7 +7,8 @@
 //
 // Without checkboxes it is ambiguous whether a plain line is a store or an item. Rule: a plain line
 // that follows a blank line (or starts the text) is a store; plain lines right after a store or an
-// item are items. Known store names are always stores.
+// item are items, and so are plain lines after a blank line when the store above has no items yet
+// ("コストコ\n\nカットキャベツ"). Known store names are always stores.
 
 export interface ImportedItem {
   name: string;
@@ -34,7 +35,9 @@ export function parseShoppingList(text: string, knownStores: string[] = []): Imp
   let store: string | null = null;
   let afterBlank = true;
 
+  let storeHasItems = false;
   const addStore = (name: string) => {
+    storeHasItems = false;
     const existing = stores.find((s) => normalizeName(s) === normalizeName(name));
     store = existing ?? name;
     if (!existing) stores.push(name);
@@ -47,6 +50,7 @@ export function parseShoppingList(text: string, knownStores: string[] = []): Imp
     if (store && !item.stores.includes(store)) item.stores.push(store);
     item.needed ||= needed;
     byName.set(key, item);
+    storeHasItems = true;
   };
 
   for (const line of text.split(/\r?\n/)) {
@@ -55,7 +59,8 @@ export function parseShoppingList(text: string, knownStores: string[] = []): Imp
     const bullet = BULLET.exec(line);
     if (box) addItem(box[2], !box[1] || box[1] === ' ');
     else if (bullet) addItem(bullet[1], false);
-    else if (known.has(normalizeName(line)) || afterBlank || store === null) addStore(line.trim());
+    // a store heading followed by a blank line still owns the lines after it until it has an item
+    else if (known.has(normalizeName(line)) || store === null || (afterBlank && storeHasItems)) addStore(line.trim());
     else addItem(line, false);
     afterBlank = false;
   }
