@@ -1,0 +1,16 @@
+// Only what Pantry needs is declared here: `supabase config push` leaves every undeclared setting as it is.
+{
+  "project_id": "pantry",
+  "auth": {
+    // the deployed app; also the allow-list for redirects
+    "site_url": "https://greenmacros.github.io/pantry/",
+    "additional_redirect_urls": ["https://greenmacros.github.io/pantry/", "http://localhost:5173/"],
+    // set to false once both people have an account
+    "enable_signup": true,
+    "minimum_password_length": 8,
+    "email": {
+      // email + password without confirmation mails: Supabase's built-in mailer only reaches team members
+      "enable_confirmations": false
+    }
+  }
+}
