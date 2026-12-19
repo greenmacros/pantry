@@ -1,6 +1,6 @@
 // Runs the real migration on an in-process Postgres (PGlite) with stand-ins for what Supabase provides,
 // then acts as different users to prove households cannot see or touch each other's data.
-import { readFileSync } from 'node:fs';
+import { readFileSync, readdirSync } from 'node:fs';
 import { PGlite } from '@electric-sql/pglite';
 import { beforeAll, describe, expect, it } from 'vitest';
 
@@ -43,7 +43,10 @@ let productA: string;
 beforeAll(async () => {
   db = new PGlite();
   await db.exec(SUPABASE_STUBS);
-  await db.exec(readFileSync('supabase/migrations/20261219000000_init.sql', 'utf8'));
+  // every migration, in order, exactly as `supabase db push` applies them
+  for (const f of readdirSync('supabase/migrations').filter((x) => x.endsWith('.sql')).sort()) {
+    await db.exec(readFileSync(`supabase/migrations/${f}`, 'utf8'));
+  }
   await db.exec(`insert into auth.users values ('${A}'), ('${B}'), ('${C}')`);
   houseA = (await as<{ id: string }>(A, `select (create_household('A家', 'あ')).id`))[0].id;
   houseB = (await as<{ id: string }>(B, `select (create_household('B家', 'び')).id`))[0].id;
@@ -56,6 +59,11 @@ describe('RLS: households are isolated', () => {
     expect(await as(B, 'select * from products')).toHaveLength(0);
     expect(await as(B, 'select * from stock_events')).toHaveLength(0);
     expect(await as(B, 'select * from household_members where household_id = $1', [houseA])).toHaveLength(0);
+  });
+
+  it('trigger functions cannot be called through the API', async () => {
+    await fails(as(A, 'select public.stock_event_apply()'));
+    await fails(as(null, 'select public.stock_event_apply()'));
   });
 
   it('anon sees and does nothing', async () => {
