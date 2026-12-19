@@ -1,0 +1,310 @@
+// App state for one signed-in household. Changes apply locally at once, go into an outbox kept in
+// localStorage, and are sent to the backend in order; failures caused by the network are retried later.
+// Quantities shown = the server's last confirmed qty + the deltas of events still waiting in the outbox.
+import { forecast, type Forecast } from '../core/forecast';
+import type { Household, Member, Product, ProductFields, Session, ShoppingItem, StockEvent } from '../core/types';
+import { BackendError, type Backend, type Change, type Op, type Snapshot } from './backend';
+import type { KV } from './memoryBackend';
+
+export const HISTORY_DAYS = 400;
+const RETRY_MS = 20_000;
+
+interface Cached { snapshot: Snapshot; outbox: Op[] }
+
+export class Store {
+  household!: Household;
+  members: Member[] = [];
+  products = new Map<string, Product>();
+  events: StockEvent[] = [];
+  shopping: ShoppingItem[] = [];
+  outbox: Op[] = [];
+  online = true;
+  lastError: string | null = null;
+
+  private listeners = new Set<() => void>();
+  private flushing: Promise<void> | null = null;
+  private unsubscribe: (() => void) | null = null;
+  private retryTimer: ReturnType<typeof setTimeout> | null = null;
+  private notifyQueued = false;
+  private fcCache: { key: number; map: Map<string, Forecast> } | null = null;
+  private version = 0;
+
+  constructor(readonly backend: Backend, readonly session: Session, private storage: KV | null, readonly householdId: string) {}
+
+  private get cacheKey() { return `pantry:cache:${this.session.userId}:${this.householdId}`; }
+
+  /* ---------- lifecycle ---------- */
+
+  /** Shows cached data immediately when there is some, then loads fresh data. Throws only if neither works. */
+  async start(): Promise<void> {
+    const cached = this.readCache();
+    if (cached) {
+      this.outbox = cached.outbox;
+      this.setSnapshot(cached.snapshot);
+    }
+    try {
+      await this.reload();
+    } catch (e) {
+      if (!cached) throw e;
+      this.online = false;
+      this.notify();
+    }
+    this.unsubscribe = this.backend.subscribe(this.householdId, (c) => this.onChange(c), () => { void this.reload().catch(() => {}); });
+    void this.flush();
+  }
+
+  stop() {
+    this.unsubscribe?.();
+    if (this.retryTimer) clearTimeout(this.retryTimer);
+  }
+
+  async reload(): Promise<void> {
+    const since = new Date(Date.now() - HISTORY_DAYS * 86_400_000).toISOString();
+    const snap = await this.backend.load(this.householdId, since);
+    this.online = true;
+    this.setSnapshot(snap);
+    this.persist();
+    void this.flush();
+  }
+
+  /** Replaces data with a server snapshot, then replays what is still queued on top. */
+  private setSnapshot(s: Snapshot) {
+    this.household = s.household;
+    this.members = s.members;
+    this.products = new Map(s.products.map((p) => [p.id, p]));
+    this.events = s.events.slice().sort((a, b) => a.created_at.localeCompare(b.created_at));
+    this.shopping = s.shopping;
+    for (const op of this.outbox) this.applyLocal(op);
+    this.notify();
+  }
+
+  /* ---------- reading ---------- */
+
+  subscribe(fn: () => void): () => void {
+    this.listeners.add(fn);
+    return () => this.listeners.delete(fn);
+  }
+
+  /** Batched to one notification per microtask so a burst of changes renders once. */
+  private notify() {
+    this.version++;
+    if (this.notifyQueued) return;
+    this.notifyQueued = true;
+    queueMicrotask(() => { this.notifyQueued = false; this.listeners.forEach((fn) => fn()); });
+  }
+
+  qty(productId: string): number {
+    let q = this.products.get(productId)?.qty ?? 0;
+    for (const op of this.outbox) if (op.type === 'event.add' && op.event.product_id === productId) q += op.event.delta;
+    return Math.round(q * 1000) / 1000;
+  }
+
+  eventsOf(productId: string): StockEvent[] {
+    return this.events.filter((e) => e.product_id === productId);
+  }
+
+  activeProducts(): Product[] {
+    return [...this.products.values()].filter((p) => !p.archived).sort((a, b) => a.name.localeCompare(b.name, 'ja'));
+  }
+
+  forecast(productId: string): Forecast {
+    if (!this.fcCache || this.fcCache.key !== this.version) this.fcCache = { key: this.version, map: new Map() };
+    const hit = this.fcCache.map.get(productId);
+    if (hit) return hit;
+    const p = this.products.get(productId)!;
+    const f = forecast(p, this.qty(productId), this.eventsOf(productId), this.household, Date.now());
+    this.fcCache.map.set(productId, f);
+    return f;
+  }
+
+  findByBarcode(code: string): Product | undefined {
+    return [...this.products.values()].find((p) => p.barcode === code);
+  }
+
+  pendingCount() { return this.outbox.length; }
+
+  /** Every store name in use, household order first, then any that only appear on products. */
+  allStores(): string[] {
+    const out = [...this.household.stores];
+    for (const p of this.products.values()) for (const s of p.stores) if (!out.includes(s)) out.push(s);
+    return out;
+  }
+
+  /* ---------- writing ---------- */
+
+  dispatch(op: Op) {
+    // undoing an event the server never saw: just drop it from the queue
+    if (op.type === 'event.delete') {
+      const i = this.outbox.findIndex((o) => o.type === 'event.add' && o.event.id === op.id);
+      if (i >= 0) {
+        this.outbox.splice(i, 1);
+        this.events = this.events.filter((e) => e.id !== op.id);
+        this.persist();
+        this.notify();
+        return;
+      }
+    }
+    this.applyLocal(op);
+    this.outbox.push(op);
+    this.persist();
+    this.notify();
+    void this.flush();
+  }
+
+  private applyLocal(op: Op) {
+    switch (op.type) {
+      case 'product.create':
+        if (!this.products.has(op.product.id)) this.products.set(op.product.id, { ...op.product, qty: 0, rev: 0, created_at: new Date().toISOString() });
+        break;
+      case 'product.update': {
+        const p = this.products.get(op.id);
+        if (p) this.products.set(op.id, { ...p, ...op.fields });
+        break;
+      }
+      case 'event.add':
+        if (!this.events.some((e) => e.id === op.event.id)) this.events.push(op.event);
+        break;
+      case 'event.delete':
+        this.events = this.events.filter((e) => e.id !== op.id);
+        break;
+      case 'shopping.add':
+        if (!this.shopping.some((s) => s.id === op.item.id)) this.shopping.push(op.item);
+        break;
+      case 'shopping.delete':
+        this.shopping = this.shopping.filter((s) => s.id !== op.id);
+        break;
+      case 'household.update':
+        this.household = { ...this.household, ...op.fields };
+        break;
+    }
+  }
+
+  /** Sends queued ops one at a time, in order. Stops at the first network failure and retries later. */
+  async flush(): Promise<void> {
+    // one sender at a time: wait for the current one, then go again if anything is still queued
+    while (this.flushing) await this.flushing;
+    if (!this.outbox.length) return;
+    this.flushing = this.drain().finally(() => { this.flushing = null; });
+    return this.flushing;
+  }
+
+  private async drain(): Promise<void> {
+    {
+      while (this.outbox.length) {
+        const op = this.outbox[0];
+        try {
+          const res = await this.backend.apply(op);
+          this.outbox.shift();
+          if (res.product) this.acceptProduct(res.product);
+          this.online = true;
+        } catch (e) {
+          if (e instanceof BackendError && !e.retry) {
+            // the server refused it: drop it, tell the person, and resync so the screen matches reality
+            this.outbox.shift();
+            this.lastError = e.message;
+            this.persist();
+            void this.reload().catch(() => {});
+            continue;
+          }
+          this.online = false;
+          this.scheduleRetry();
+          break;
+        } finally {
+          this.persist();
+          this.notify();
+        }
+      }
+    }
+  }
+
+  private scheduleRetry() {
+    if (this.retryTimer) return;
+    this.retryTimer = setTimeout(() => { this.retryTimer = null; void this.flush(); }, RETRY_MS);
+  }
+
+  /** Keeps the newest copy of a product: qty changes bump rev, so a lower rev is stale. */
+  private acceptProduct(p: Product) {
+    const cur = this.products.get(p.id);
+    if (!cur || p.rev >= cur.rev) this.products.set(p.id, p);
+  }
+
+  private onChange(c: Change) {
+    switch (c.table) {
+      case 'products': this.acceptProduct(c.row); break;
+      case 'stock_events':
+        if (c.type === 'delete') this.events = this.events.filter((e) => e.id !== c.id);
+        else if (!this.events.some((e) => e.id === c.row.id)) this.events.push(c.row);
+        break;
+      case 'shopping_items':
+        if (c.type === 'delete') this.shopping = this.shopping.filter((s) => s.id !== c.id);
+        else if (!this.shopping.some((s) => s.id === c.row.id)) this.shopping.push(c.row);
+        break;
+      case 'households': this.household = c.row; break;
+      case 'household_members': void this.reload().catch(() => {}); return;
+    }
+    this.persist();
+    this.notify();
+  }
+
+  /* ---------- cache ---------- */
+
+  private readCache(): Cached | null {
+    try {
+      const raw = this.storage?.getItem(this.cacheKey);
+      return raw ? (JSON.parse(raw) as Cached) : null;
+    } catch { return null; }
+  }
+
+  private persist() {
+    if (!this.household) return;
+    // the snapshot stored is the server's view; queued ops are replayed on load
+    const serverEvents = this.events.filter((e) => !this.outbox.some((o) => o.type === 'event.add' && o.event.id === e.id));
+    const data: Cached = {
+      snapshot: { household: this.household, members: this.members, products: [...this.products.values()], events: serverEvents, shopping: this.shopping },
+      outbox: this.outbox,
+    };
+    try { this.storage?.setItem(this.cacheKey, JSON.stringify(data)); } catch { /* full: keep working in memory */ }
+  }
+
+  clearCache() { try { this.storage?.removeItem(this.cacheKey); } catch { /* ignore */ } }
+
+  /* ---------- helpers for the UI ---------- */
+
+  newEvent(productId: string, delta: number, kind: StockEvent['kind'], extra: { price?: number | null; store?: string | null } = {}): StockEvent {
+    return {
+      id: crypto.randomUUID(), household_id: this.householdId, product_id: productId, delta, kind,
+      price: extra.price ?? null, store: extra.store || null, user_id: this.session.userId, created_at: new Date().toISOString(),
+    };
+  }
+
+  addEvent(productId: string, delta: number, kind: StockEvent['kind'], extra?: { price?: number | null; store?: string | null }): StockEvent | null {
+    if (!delta) return null;
+    const e = this.newEvent(productId, delta, kind, extra);
+    this.dispatch({ type: 'event.add', event: e });
+    return e;
+  }
+
+  /** Records a count: the difference from the current quantity becomes an adjustment. */
+  setCount(productId: string, count: number) {
+    const diff = Math.round((count - this.qty(productId)) * 1000) / 1000;
+    if (diff) this.addEvent(productId, diff, 'adjust');
+  }
+
+  saveProduct(input: ProductFields) {
+    // whitelist: callers may pass a whole Product, but qty/rev/created_at belong to the server
+    const fields: ProductFields = {
+      id: input.id, household_id: input.household_id, name: input.name, barcode: input.barcode, category: input.category,
+      location: input.location, unit: input.unit, stores: input.stores, min_qty: input.min_qty, target_qty: input.target_qty,
+      note: input.note, archived: input.archived,
+    };
+    if (this.products.has(fields.id)) {
+      const { id, household_id: _h, ...rest } = fields;
+      this.dispatch({ type: 'product.update', id, fields: rest });
+    } else {
+      this.dispatch({ type: 'product.create', product: fields });
+    }
+    // stores typed on a product join the household's list
+    const missing = fields.stores.filter((s) => !this.household.stores.includes(s));
+    if (missing.length) this.dispatch({ type: 'household.update', id: this.householdId, fields: { stores: [...this.household.stores, ...missing] } });
+  }
+}

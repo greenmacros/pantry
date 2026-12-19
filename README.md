@@ -1,0 +1,46 @@
+# Pantry
+
+家の在庫と買い物リストを、ふたりで共有する PWA。
+
+- 商品の登録（名前・バーコード・よく買うお店）、メモアプリのリストの取り込み
+- 今の在庫数、−1 / +1、購入・数え直し・廃棄の記録
+- 在庫が減ると自動で買い物リストへ（お店ごとに表示、「今いるお店」で絞り込み）
+- 使うペースからなくなる日を予測し、買う量・安いお店・月の支出を表示
+- オフラインでも動き、つながったら同期
+
+Stack: Vite + TypeScript (no framework), Supabase (Postgres + RLS + Auth + Realtime), GitHub Pages.
+
+## 開発
+
+```sh
+npm install
+npm run dev     # Supabase 未設定ならデモモード（この端末だけ）
+npm test        # forecast / import / store / UI / RLS（PGlite で実際の SQL を検証）
+npm run build
+```
+
+## Supabase の設定（最初の1回）
+
+ログインはメールアドレス＋パスワード（メールは送らない設定。Supabase 標準のメール送信はチームメンバー宛てにしか届かないため）。
+
+1. Supabase アカウントを作成し、ターミナルで `npx supabase login`。
+2. プロジェクト作成（リージョン Tokyo）とリンク: `npx supabase projects create pantry --region ap-northeast-1 ...` → `npx supabase link --project-ref <ref>`
+3. スキーマ: `npx supabase db push`
+4. 認証設定: `npx supabase config push`（`supabase/config.toml` の `[auth]`: メール確認オフ、サイト URL）
+5. `npx supabase projects api-keys --project-ref <ref>` の URL と anon key を
+   - ローカル: `.env.local` に `VITE_SUPABASE_URL=...` / `VITE_SUPABASE_ANON_KEY=...`
+   - GitHub: リポジトリの Actions **Variables** に同じ名前で登録
+   （anon key は公開前提のキー。データは RLS で世帯メンバーだけに制限。service_role key は使わないこと）
+6. ふたりとも登録が済んだら `config.toml` の `enable_signup = false` にして `config push`。
+
+## 使い方の流れ
+
+1. 1人目が新規登録 → 世帯「我が家」が自動で作られる。
+2. 設定 →「リストを取り込む」でいつもの買い物リストを貼り付け。
+3. 設定 →「パートナーを招待」でリンクを送る（7日間・1回だけ有効）。パートナーはリンクを開いて新規登録。
+4. 在庫は「在庫未確認」から始まるので、家にあるものは「数えた」で数を入れる。
+
+## データの仕組み
+
+- `stock_events`（購入・使用・数え直し・廃棄）が正。`products.qty` はトリガーが更新するキャッシュで、クライアントからは変更できない。
+- 端末側は変更をすぐ画面に反映し、送信待ちキュー（localStorage）から順に送る。各操作は端末で作った UUID を持つので再送しても二重にならない。
