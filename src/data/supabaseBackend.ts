@@ -6,10 +6,10 @@ import { BackendError, type Backend, type Change, type Op, type Snapshot } from 
 const num = (v: unknown) => (v === null || v === undefined ? null : Number(v));
 const toProduct = (r: Record<string, unknown>): Product => ({
   ...(r as unknown as Product), qty: Number(r.qty), rev: Number(r.rev), min_qty: Number(r.min_qty),
-  target_qty: num(r.target_qty), stores: (r.stores as string[] | null) ?? [],
+  target_qty: num(r.target_qty), stores: (r.stores as string[] | null) ?? [], sort_order: Number(r.sort_order ?? 0),
 });
 const toEvent = (r: Record<string, unknown>): StockEvent => ({ ...(r as unknown as StockEvent), delta: Number(r.delta), price: num(r.price) });
-const toItem = (r: Record<string, unknown>): ShoppingItem => ({ ...(r as unknown as ShoppingItem), qty: num(r.qty) });
+const toItem = (r: Record<string, unknown>): ShoppingItem => ({ ...(r as unknown as ShoppingItem), qty: num(r.qty), sort_order: Number(r.sort_order ?? 0) });
 const toHousehold = (r: Record<string, unknown>): Household => ({
   ...(r as unknown as Household), stores: (r.stores as string[] | null) ?? [], store_colors: (r.store_colors as Record<string, number> | null) ?? {},
 });
@@ -153,6 +153,9 @@ export class SupabaseBackend implements Backend {
         await call(sb.from('shopping_items').upsert(item, { onConflict: 'id', ignoreDuplicates: true }));
         return {};
       }
+      case 'shopping.update':
+        await call(sb.from('shopping_items').update(op.fields).eq('id', op.id));
+        return {};
       case 'shopping.delete':
         await call(sb.from('shopping_items').delete().eq('id', op.id));
         return {};

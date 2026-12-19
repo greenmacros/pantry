@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import { MemoryBackend, type KV } from '../src/data/memoryBackend';
 import { Store } from '../src/data/store';
-import type { ProductFields } from '../src/core/types';
+import type { ProductFields, ProductInput } from '../src/core/types';
 
 class MemKV implements KV {
   m = new Map<string, string>();
@@ -17,7 +17,7 @@ let backend: MemoryBackend;
 let store: Store;
 let pid: string;
 
-const fields = (over: Partial<ProductFields> = {}): ProductFields => ({
+const fields = (over: Partial<ProductInput> = {}): ProductInput => ({
   id: crypto.randomUUID(), household_id: store.householdId, name: '牛乳', barcode: '490', category: '', location: '', unit: '本',
   stores: ['スーパ'], min_qty: 1, target_qty: null, note: '', archived: false, ...over,
 });
@@ -121,5 +121,36 @@ describe('Store', () => {
     const op = store.outbox.at(-1)!;
     expect(op.type).toBe('product.update');
     if (op.type === 'product.update') expect(Object.keys(op.fields)).not.toContain('qty');
+  });
+
+  it('reorder: a subset swaps only its own positions; ties are spread out first', async () => {
+    const a = fields({ name: 'A', barcode: null }), b = fields({ name: 'B', barcode: null }), c = fields({ name: 'C', barcode: null });
+    for (const f of [a, b, c]) store.saveProduct(f);
+    const order = () => store.activeProducts().sort((x, y) => x.sort_order - y.sort_order).map((p) => p.name);
+    expect(order()).toEqual(['牛乳', 'A', 'B', 'C']); // new products go to the end
+    // move C before A, as if only A and C were visible (B filtered out)
+    store.reorder([{ kind: 'product', id: c.id }, { kind: 'product', id: a.id }]);
+    expect(order()).toEqual(['牛乳', 'C', 'B', 'A']);
+    // free shopping items share the number line
+    const item = store.addShoppingItem({ name: 'パン' });
+    store.reorder([{ kind: 'item', id: item.id }, { kind: 'product', id: pid }]);
+    expect(store.shopping.find((s) => s.id === item.id)!.sort_order).toBeLessThan(store.products.get(pid)!.sort_order);
+    // ties (all zero) get spread without losing the order
+    for (const p of store.products.values()) store.dispatch({ type: 'product.update', id: p.id, fields: { sort_order: 0 } });
+    store.reorder([{ kind: 'product', id: b.id }, { kind: 'product', id: a.id }]);
+    const keys = [...store.products.values()].map((p) => p.sort_order);
+    expect(new Set(keys).size).toBe(keys.length);
+    expect(store.products.get(b.id)!.sort_order).toBeLessThan(store.products.get(a.id)!.sort_order);
+    await store.flush();
+    await store.reload();
+    expect(store.products.get(b.id)!.sort_order).toBeLessThan(store.products.get(a.id)!.sort_order);
+  });
+
+  it('a store keeps its colour when the list is reordered', () => {
+    store.dispatch({ type: 'household.update', id: store.householdId, fields: { stores: ['スーパ', '薬局', 'コストコ'] } });
+    const before = { ...store.household.store_colors };
+    store.dispatch({ type: 'household.update', id: store.householdId, fields: { stores: ['コストコ', 'スーパ', '薬局'] } });
+    expect(store.household.store_colors).toEqual(before);
+    expect(new Set(Object.values(before)).size).toBe(3);
   });
 });

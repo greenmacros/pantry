@@ -2,7 +2,7 @@
 // localStorage, and are sent to the backend in order; failures caused by the network are retried later.
 // Quantities shown = the server's last confirmed qty + the deltas of events still waiting in the outbox.
 import { forecast, type Forecast } from '../core/forecast';
-import type { Household, Member, Product, ProductFields, Session, ShoppingItem, StockEvent } from '../core/types';
+import type { Household, Member, Product, ProductFields, ProductInput, Session, ShoppingItem, StockEvent } from '../core/types';
 import { BackendError, type Backend, type Change, type Op, type Snapshot } from './backend';
 import type { KV } from './memoryBackend';
 
@@ -10,6 +10,8 @@ export const HISTORY_DAYS = 400;
 const RETRY_MS = 20_000;
 
 interface Cached { snapshot: Snapshot; outbox: Op[] }
+
+export type SortRef = { kind: 'product' | 'item'; id: string };
 
 export class Store {
   household!: Household;
@@ -133,6 +135,7 @@ export class Store {
   /* ---------- writing ---------- */
 
   dispatch(op: Op) {
+    if (op.type === 'household.update' && op.fields.stores) op = { ...op, fields: this.pinStoreColors(op.fields) };
     // undoing an event the server never saw: just drop it from the queue
     if (op.type === 'event.delete') {
       const i = this.outbox.findIndex((o) => o.type === 'event.add' && o.event.id === op.id);
@@ -169,6 +172,9 @@ export class Store {
         break;
       case 'shopping.add':
         if (!this.shopping.some((s) => s.id === op.item.id)) this.shopping.push(op.item);
+        break;
+      case 'shopping.update':
+        this.shopping = this.shopping.map((s) => (s.id === op.id ? { ...s, ...op.fields } : s));
         break;
       case 'shopping.delete':
         this.shopping = this.shopping.filter((s) => s.id !== op.id);
@@ -268,6 +274,71 @@ export class Store {
 
   clearCache() { try { this.storage?.removeItem(this.cacheKey); } catch { /* ignore */ } }
 
+  /**
+   * Stores without a saved colour take one from their position. Before the list changes (reorder, rename,
+   * delete), pin every such colour so a store keeps its colour when it moves: colour follows the store.
+   */
+  private pinStoreColors(fields: Partial<Household>): Partial<Household> {
+    const before = this.allStores();
+    const next = fields.stores!;
+    const colors = { ...this.household.store_colors, ...fields.store_colors };
+    for (const name of new Set([...before, ...next])) {
+      if (typeof colors[name] === 'number') continue;
+      const i = before.includes(name) ? before.indexOf(name) : next.indexOf(name);
+      colors[name] = (i < 0 ? 0 : i) % 8;
+    }
+    for (const name of Object.keys(colors)) if (!next.includes(name) && !before.includes(name)) delete colors[name];
+    return { ...fields, store_colors: colors };
+  }
+
+  /* ---------- manual order ---------- */
+
+  /** One past the highest position used by any product or shopping item. */
+  nextSortOrder(): number {
+    let max = 0;
+    for (const p of this.products.values()) max = Math.max(max, p.sort_order);
+    for (const s of this.shopping) max = Math.max(max, s.sort_order);
+    return max + 1;
+  }
+
+  addShoppingItem(x: { product_id?: string | null; name: string; store?: string | null; qty?: number | null }): ShoppingItem {
+    const item: ShoppingItem = {
+      id: crypto.randomUUID(), household_id: this.householdId, product_id: x.product_id ?? null, name: x.name,
+      qty: x.qty ?? null, store: x.store || null, sort_order: this.nextSortOrder(), created_at: new Date().toISOString(),
+    };
+    this.dispatch({ type: 'shopping.add', item });
+    return item;
+  }
+
+  private keyOf(e: SortRef): number {
+    return e.kind === 'product' ? this.products.get(e.id)?.sort_order ?? 0 : this.shopping.find((s) => s.id === e.id)?.sort_order ?? 0;
+  }
+
+  private setKey(e: SortRef, key: number) {
+    if (this.keyOf(e) === key) return;
+    if (e.kind === 'product') this.dispatch({ type: 'product.update', id: e.id, fields: { sort_order: key } });
+    else this.dispatch({ type: 'shopping.update', id: e.id, fields: { sort_order: key } });
+  }
+
+  /**
+   * Applies a new order to a visible subset (one store's group, a filtered list…). The subset keeps the
+   * positions it already occupied on the shared number line and only swaps them around, so items outside
+   * it (other stores, hidden by a filter) don't move.
+   */
+  reorder(entries: SortRef[]) {
+    let keys = entries.map((e) => this.keyOf(e)).sort((a, b) => a - b);
+    if (new Set(keys).size !== keys.length) {
+      // ties (e.g. everything still at 0): spread everything out once, keeping the current order
+      const all: SortRef[] = [
+        ...[...this.products.values()].map((p) => ({ kind: 'product' as const, id: p.id })),
+        ...this.shopping.filter((s) => !s.product_id).map((s) => ({ kind: 'item' as const, id: s.id })),
+      ].sort((a, b) => this.keyOf(a) - this.keyOf(b));
+      all.forEach((e, i) => this.setKey(e, i + 1));
+      keys = entries.map((e) => this.keyOf(e)).sort((a, b) => a - b);
+    }
+    entries.forEach((e, i) => this.setKey(e, keys[i]));
+  }
+
   /* ---------- helpers for the UI ---------- */
 
   newEvent(productId: string, delta: number, kind: StockEvent['kind'], extra: { price?: number | null; store?: string | null } = {}): StockEvent {
@@ -290,12 +361,14 @@ export class Store {
     if (diff) this.addEvent(productId, diff, 'adjust');
   }
 
-  saveProduct(input: ProductFields) {
+  saveProduct(input: ProductInput) {
     // whitelist: callers may pass a whole Product, but qty/rev/created_at belong to the server
     const fields: ProductFields = {
       id: input.id, household_id: input.household_id, name: input.name, barcode: input.barcode, category: input.category,
       location: input.location, unit: input.unit, stores: input.stores, min_qty: input.min_qty, target_qty: input.target_qty,
       note: input.note, archived: input.archived,
+      // new products go to the end of the manual order
+      sort_order: input.sort_order ?? this.products.get(input.id)?.sort_order ?? this.nextSortOrder(),
     };
     if (this.products.has(fields.id)) {
       const { id, household_id: _h, ...rest } = fields;

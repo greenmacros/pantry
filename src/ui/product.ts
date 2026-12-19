@@ -1,7 +1,7 @@
 // Product detail sheet, product form, and the purchase / count dialogs.
 import { KIND_LABEL, CATEGORIES, LOCATIONS, STATUS, UNITS, dateShort, daysLeftText, qtyFmt, rateText, relTime, yen } from '../core/format';
 import { monthlyCost, priceStats } from '../core/spending';
-import type { Product, ProductFields } from '../core/types';
+import type { Product, ProductInput } from '../core/types';
 import type { Store } from '../data/store';
 import { confirmSheet, datalist, field, h, numInput, parseNum, sheet, toast, fill, add } from './dom';
 import { scan } from './scanner';
@@ -52,6 +52,10 @@ export function openProduct(store: Store, id: string) {
         h('button', { disabled: q <= 0, onClick: () => discardDialog(store, p) }, '捨てた'),
         h('button', { onClick: () => addToShopping(store, p) }, '買い物リストへ'),
         h('button', { onClick: () => editProduct(store, p) }, '編集')),
+      h('div', { class: 'barcode-row' },
+        h('span', { class: 'muted' }, 'バーコード'),
+        h('span', { class: 'barcode-val' }, p.barcode ?? '未登録'),
+        h('button', { class: p.barcode ? 'text-btn' : 'tonal', onClick: () => scan((code) => assignBarcode(store, p, code)) }, p.barcode ? '読み直す' : 'バーコードを登録')),
       p.note ? h('p', { class: 'muted' }, p.note) : null,
       h('div', { class: 'section' }, h('h3', {}, '履歴'),
         events.length ? h('ul', { class: 'history' }, events.slice(-30).reverse().map((e) =>
@@ -70,11 +74,20 @@ export function openProduct(store: Store, id: string) {
   render();
 }
 
+/** Saves a scanned code on a product, unless another product already has it. */
+export function assignBarcode(store: Store, p: Product, code: string): boolean {
+  const other = store.findByBarcode(code);
+  if (other && other.id !== p.id) { toast(`このバーコードは「${other.name}」に登録済みです`); return false; }
+  store.saveProduct({ ...p, barcode: code });
+  toast(`${p.name} にバーコードを登録しました`);
+  return true;
+}
+
 const fact = (k: string, v: string) => h('div', {}, h('div', { class: 'muted' }, k), h('div', {}, v));
 
 export function addToShopping(store: Store, p: Product) {
   if (store.shopping.some((s) => s.product_id === p.id)) { toast('もうリストにあります'); return; }
-  store.dispatch({ type: 'shopping.add', item: { id: crypto.randomUUID(), household_id: store.householdId, product_id: p.id, name: p.name, qty: null, store: null, created_at: new Date().toISOString() } });
+  store.addShoppingItem({ product_id: p.id, name: p.name });
   toast(`${p.name} を買い物リストに追加`);
 }
 
@@ -150,13 +163,13 @@ function discardDialog(store: Store, p: Product) {
 
 /* ---------- form ---------- */
 
-export function newProduct(store: Store, init: Partial<ProductFields> = {}) {
+export function newProduct(store: Store, init: Partial<ProductInput> = {}) {
   editProduct(store, null, init);
 }
 
-export function editProduct(store: Store, existing: Product | null, init: Partial<ProductFields> = {}) {
-  const base: ProductFields = existing
-    ? { id: existing.id, household_id: existing.household_id, name: existing.name, barcode: existing.barcode, category: existing.category, location: existing.location, unit: existing.unit, stores: [...existing.stores], min_qty: existing.min_qty, target_qty: existing.target_qty, note: existing.note, archived: existing.archived }
+export function editProduct(store: Store, existing: Product | null, init: Partial<ProductInput> = {}) {
+  const base: ProductInput = existing
+    ? { id: existing.id, household_id: existing.household_id, name: existing.name, barcode: existing.barcode, category: existing.category, location: existing.location, unit: existing.unit, stores: [...existing.stores], min_qty: existing.min_qty, target_qty: existing.target_qty, note: existing.note, archived: existing.archived, sort_order: existing.sort_order }
     : { id: crypto.randomUUID(), household_id: store.householdId, name: '', barcode: null, category: '', location: '', unit: '個', stores: [], min_qty: 1, target_qty: null, note: '', archived: false, ...init };
   const sh = sheet(existing ? '商品を編集' : '商品を追加');
   const name = h('input', { type: 'text', value: base.name, required: true, maxlength: 80, autocomplete: 'off' });
@@ -192,7 +205,7 @@ export function editProduct(store: Store, existing: Product | null, init: Partia
     const code = barcode.value.trim() || null;
     const dup = code ? store.findByBarcode(code) : undefined;
     if (dup && dup.id !== base.id) { toast(`このバーコードは「${dup.name}」に登録済みです`); return; }
-    const fields: ProductFields = {
+    const fields: ProductInput = {
       ...base, name: n, barcode: code, unit: unit.value.trim() || '個', category: category.value.trim(), location: location.value.trim(),
       stores: order.filter((s) => chosen.has(s)), min_qty: parseNum(minQty.value) ?? 0, target_qty: parseNum(target.value) || null,
       note: note.value.trim(), archived: archived.checked,

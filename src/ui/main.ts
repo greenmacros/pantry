@@ -1,4 +1,5 @@
 import './style.css';
+import { applyTheme } from './theme';
 import type { Backend } from '../data/backend';
 import { createBackend } from '../data/config';
 import type { KV } from '../data/memoryBackend';
@@ -8,6 +9,7 @@ import { h, toast, fill } from './dom';
 import { renderInventory } from './inventory';
 import { registerSW } from './pwa';
 import { renderSettings } from './settings';
+import { isDragging, onDragEnd } from './sortable';
 import { needCount, renderShopping } from './shopping';
 
 type Tab = 'inventory' | 'shopping' | 'analysis' | 'settings';
@@ -20,6 +22,7 @@ const lastHouseKey = (uid: string) => `pantry:household:${uid}`;
 const get = (k: string) => { try { return storage?.getItem(k) ?? null; } catch { return null; } };
 const set = (k: string, v: string | null) => { try { if (v === null) storage?.removeItem(k); else storage?.setItem(k, v); } catch { /* ignore */ } };
 
+applyTheme();
 const app = document.getElementById('app')!;
 let store: Store | null = null;
 
@@ -131,8 +134,9 @@ function renderLogin(backend: Backend) {
 /* ---------- shell ---------- */
 
 function renderShell(st: Store, backend: Backend) {
-  let tab: Tab = (location.hash.slice(1) as Tab) || 'inventory';
-  if (!TABS.some(([t]) => t === tab)) tab = 'inventory';
+  // opening the app lands on the shopping list; a reload keeps the tab you were on (#hash)
+  let tab: Tab = (location.hash.slice(1) as Tab) || 'shopping';
+  if (!TABS.some(([t]) => t === tab)) tab = 'shopping';
   const view = h('main', { id: 'view' });
   const sync = h('span', { class: 'sync' });
   const nav = h('nav', { class: 'tabs' });
@@ -169,7 +173,12 @@ function renderShell(st: Store, backend: Backend) {
 
   fill(app, h('header', { class: 'top' }, title, sync), view, nav);
   // settings holds half-typed values: don't redraw it under the person's fingers, only refresh the header
-  st.subscribe(() => { if (tab === 'settings' && view.contains(document.activeElement)) return; draw(); });
+  st.subscribe(() => {
+    if (isDragging()) return; // redrawn when the drag ends
+    if (tab === 'settings' && view.contains(document.activeElement)) return;
+    draw();
+  });
+  onDragEnd(() => queueMicrotask(draw));
   window.addEventListener('online', () => { void st.reload().catch(() => {}); });
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') void st.reload().catch(() => {}); });
   draw();

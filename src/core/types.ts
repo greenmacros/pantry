@@ -34,11 +34,15 @@ export interface Product {
   target_qty: number | null;
   note: string;
   archived: boolean;
+  /** Manual order (drag and drop); shared number line with shopping items. */
+  sort_order: number;
   created_at: string;
 }
 
 /** The fields a person edits; qty/rev are owned by the server. */
 export type ProductFields = Omit<Product, 'qty' | 'rev' | 'created_at'>;
+/** What callers pass to save: the position is assigned for new products when absent. */
+export type ProductInput = Omit<ProductFields, 'sort_order'> & { sort_order?: number };
 
 export interface StockEvent {
   id: string;
@@ -59,6 +63,7 @@ export interface ShoppingItem {
   name: string;
   qty: number | null;
   store: string | null;
+  sort_order: number;
   created_at: string;
 }
 

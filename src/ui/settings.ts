@@ -1,40 +1,102 @@
-// 設定: stores, list import, partner invite, alert timing, hidden products, export, app.
+// 設定: a menu of subpages — stores, alert timing, theme, members, hidden products, data, app.
 import { parseShoppingList, normalizeName } from '../core/importList';
 import type { Store } from '../data/store';
 import { confirmSheet, field, h, numInput, parseNum, sheet, toast, fill, add } from './dom';
 import { editProduct } from './product';
 import { SLOTS, SLOT_NAMES, storeSlot, tint } from './colors';
 import { addStoreDialog } from './stores';
+import { grip, sortable } from './sortable';
+import { getTheme, setTheme, type Theme } from './theme';
 import { APP_VERSION, BUILD_ID, applyWaitingUpdate, canPromptInstall, checkForUpdates, isIOS, isStandalone, promptInstall } from './pwa';
 
-export function renderSettings(store: Store, root: HTMLElement, signOut: () => void) {
-  const hh = store.household;
-  const me = store.members.find((m) => m.user_id === store.session.userId);
-  const isOwner = me?.role === 'owner';
-  const hidden = [...store.products.values()].filter((p) => p.archived);
+type Page = 'menu' | 'stores' | 'notify' | 'display' | 'members' | 'hidden' | 'data' | 'app';
+let page: Page = 'menu';
 
+const PAGES: { id: Exclude<Page, 'menu'>; title: string }[] = [
+  { id: 'stores', title: 'お店' },
+  { id: 'notify', title: '通知のタイミング' },
+  { id: 'display', title: '表示' },
+  { id: 'members', title: 'ふたりで使う' },
+  { id: 'hidden', title: '非表示の商品' },
+  { id: 'data', title: 'データ' },
+  { id: 'app', title: 'アプリとアカウント' },
+];
+
+export function renderSettings(store: Store, root: HTMLElement, signOut: () => void) {
+  const go = (p: Page) => { page = p; renderSettings(store, root, signOut); window.scrollTo(0, 0); };
+  if (page === 'menu') { fill(root, menu(store, go)); return; }
+  const title = PAGES.find((x) => x.id === page)!.title;
+  const body: Record<Exclude<Page, 'menu'>, () => (HTMLElement | null)[]> = {
+    stores: () => [h('p', { class: 'muted' }, '買い物リストはこの順番でお店ごとに並びます。つまみをドラッグして並べ替え。'), card(storesEditor(store))],
+    notify: () => notifyPage(store),
+    display: () => displayPage(),
+    members: () => membersPage(store),
+    hidden: () => hiddenPage(store),
+    data: () => [card(h('h3', {}, '取り込み'), h('p', { class: 'muted' }, 'メモアプリの買い物リストを貼り付けて、商品とお店をまとめて登録します。'),
+        h('button', { class: 'tonal', onClick: () => importDialog(store) }, 'リストを取り込む…')),
+      card(h('h3', {}, '書き出し'), h('p', { class: 'muted' }, '在庫と履歴をCSV（Excel・Numbersで開けます）で保存します。'),
+        h('button', { onClick: () => exportCsv(store) }, 'CSVで書き出す'))],
+    app: () => [card(appBox()),
+      card(h('h3', {}, 'アカウント'), h('p', {}, store.session.email), h('p', { class: 'muted' }, `バージョン ${APP_VERSION} (${BUILD_ID})`),
+        h('button', { class: 'danger', onClick: async () => { if (await confirmSheet('ログアウトしますか？', 'ログアウト')) signOut(); } }, 'ログアウト'))],
+  };
+  fill(root,
+    h('div', { class: 'subpage-head' }, h('button', { class: 'back', onClick: () => go('menu') }, '‹ 設定'), h('h2', {}, title)),
+    ...body[page]());
+}
+
+const card = (...kids: (HTMLElement | null)[]) => h('section', { class: 'card section' }, ...kids);
+
+function menu(store: Store, go: (p: Page) => void): HTMLElement {
+  const hh = store.household;
+  const hidden = [...store.products.values()].filter((p) => p.archived).length;
+  const summary: Record<Exclude<Page, 'menu'>, string> = {
+    stores: `${store.allStores().length}店`,
+    notify: `${hh.lead_days}日前に通知・${hh.cover_days}日分`,
+    display: { auto: '自動', light: 'ライト', dark: 'ダーク' }[getTheme()],
+    members: `${store.members.length}人`,
+    hidden: hidden ? `${hidden}件` : 'なし',
+    data: '取り込み・書き出し',
+    app: store.session.email,
+  };
+  return h('div', { class: 'menu card' }, PAGES.map((p) => h('button', { class: 'menu-row', onClick: () => go(p.id) },
+    h('span', { class: 'menu-title' }, p.title), h('span', { class: 'menu-sum' }, summary[p.id]), h('span', { class: 'chev', 'aria-hidden': 'true' }, '›'))));
+}
+
+function notifyPage(store: Store) {
+  const hh = store.household;
   const lead = numInput(hh.lead_days, { min: 0, max: 60, step: 1 });
   const cover = numInput(hh.cover_days, { min: 1, max: 120, step: 1 });
-  const saveTiming = () => {
+  const save = () => {
     const l = parseNum(lead.value), c = parseNum(cover.value);
     if (l === null || c === null || l < 0 || l > 60 || c < 1 || c > 120) { toast('日数を確認してください'); return; }
     store.dispatch({ type: 'household.update', id: hh.id, fields: { lead_days: Math.round(l), cover_days: Math.round(c) } });
     toast('保存しました');
   };
+  return [card(
+    field('なくなる何日前に「そろそろ」にする', lead),
+    h('p', { class: 'muted' }, '使うペースから計算した「なくなる日」がこの日数以内になると、買い物リストに入ります。'),
+    field('1回の買い物で何日分買う', cover),
+    h('p', { class: 'muted' }, '「購入した」で最初に入る数（目安）の計算に使います。'),
+    h('div', { class: 'bar end' }, h('button', { class: 'primary', onClick: save }, '保存')))];
+}
 
-  const myName = h('input', { type: 'text', value: me?.display_name ?? '', maxlength: 40 });
+function displayPage() {
+  const opts: [Theme, string, string][] = [['auto', '自動', 'iPhoneの設定に合わせる'], ['light', 'ライト', '明るい表示'], ['dark', 'ダーク', '暗い表示']];
+  const box = h('div', { class: 'choice-list', role: 'radiogroup', 'aria-label': 'テーマ' });
+  const draw = () => fill(box, ...opts.map(([v, label, sub]) => h('button', { class: 'choice', role: 'radio', 'aria-checked': String(getTheme() === v),
+    onClick: () => { setTheme(v); draw(); } }, h('span', { class: `theme-swatch t-${v}`, 'aria-hidden': 'true' }), h('span', { class: 'item-text' }, h('span', { class: 'nm' }, label), h('span', { class: 'muted' }, sub)))));
+  draw();
+  return [card(h('h3', {}, 'テーマ'), box)];
+}
 
-  fill(root, 
-    section('お店', h('p', { class: 'muted' }, '買い物リストはこの順番でお店ごとに並びます。'), storesEditor(store),
-      h('div', { class: 'bar' }, h('button', { onClick: () => importDialog(store) }, 'リストを取り込む…'))),
-
-    section('通知のタイミング',
-      h('div', { class: 'grid' },
-        field('なくなる何日前に知らせる', lead),
-        field('1回の買い物で何日分買う', cover)),
-      h('div', { class: 'bar end' }, h('button', { onClick: saveTiming }, '保存'))),
-
-    section('ふたりで使う',
+function membersPage(store: Store) {
+  const hh = store.household;
+  const me = store.members.find((m) => m.user_id === store.session.userId);
+  const isOwner = me?.role === 'owner';
+  const myName = h('input', { type: 'text', value: me?.display_name ?? '', maxlength: 40, 'aria-label': '自分の表示名' });
+  return [
+    card(h('h3', {}, 'メンバー'),
       h('ul', { class: 'plain' }, store.members.map((m) => h('li', { class: 'row-between' },
         h('span', {}, m.display_name || '（名前なし）', m.user_id === store.session.userId ? h('span', { class: 'muted' }, '（自分）') : null),
         isOwner && m.user_id !== store.session.userId ? h('button', { class: 'ghost danger', onClick: async () => {
@@ -42,42 +104,40 @@ export function renderSettings(store: Store, root: HTMLElement, signOut: () => v
             await store.backend.removeMember(hh.id, m.user_id).then(() => store.reload()).catch((e) => toast(String(e.message ?? e)));
           }
         } }, '外す') : null))),
-      h('div', { class: 'inline' }, field('自分の表示名', myName),
-        h('button', { onClick: () => store.backend.updateDisplayName(hh.id, myName.value.trim()).then(() => { toast('保存しました'); return store.reload(); }).catch((e) => toast(String(e.message ?? e))) }, '保存')),
       isOwner && !store.backend.demo ? h('div', { class: 'bar' }, h('button', { class: 'primary', onClick: () => invite(store) }, 'パートナーを招待…')) : null,
       store.backend.demo ? h('p', { class: 'muted' }, 'デモモードではこの端末だけに保存されます。') : null),
-
-    hidden.length ? section(`非表示の商品（${hidden.length}）`,
-      h('ul', { class: 'plain' }, hidden.map((p) => h('li', { class: 'row-between' }, h('span', {}, p.name),
-        h('span', {}, h('button', { class: 'ghost', onClick: () => editProduct(store, p) }, '編集'),
-          h('button', { class: 'ghost', onClick: () => store.saveProduct({ ...p, archived: false }) }, '戻す')))))) : null,
-
-    section('データ',
-      h('div', { class: 'bar' }, h('button', { onClick: () => exportCsv(store) }, 'CSVで書き出す'))),
-
-    section('アプリ', appBox(),
-      h('p', { class: 'muted' }, `${store.session.email} · v${APP_VERSION} (${BUILD_ID})`),
-      h('div', { class: 'bar' }, h('button', { class: 'danger', onClick: async () => { if (await confirmSheet('ログアウトしますか？', 'ログアウト')) signOut(); } }, 'ログアウト'))),
-  );
+    card(h('h3', {}, '自分の表示名'), h('p', { class: 'muted' }, '履歴に「誰が」記録したかとして表示されます。'),
+      h('div', { class: 'inline' }, myName,
+        h('button', { onClick: () => store.backend.updateDisplayName(hh.id, myName.value.trim()).then(() => { toast('保存しました'); return store.reload(); }).catch((e) => toast(String(e.message ?? e))) }, '保存'))),
+  ];
 }
 
-const section = (title: string, ...kids: (HTMLElement | null)[]) => h('section', { class: 'section card' }, h('h3', {}, title), ...kids);
+function hiddenPage(store: Store) {
+  const hidden = [...store.products.values()].filter((p) => p.archived);
+  return [card(hidden.length
+    ? h('ul', { class: 'plain' }, hidden.map((p) => h('li', { class: 'row-between' }, h('span', {}, p.name),
+        h('span', {}, h('button', { class: 'text-btn', onClick: () => editProduct(store, p) }, '編集'),
+          h('button', { class: 'text-btn', onClick: () => store.saveProduct({ ...p, archived: false }) }, '戻す')))))
+    : h('p', { class: 'muted' }, '非表示の商品はありません。商品の「編集」から非表示にできます。'))];
+}
 
 /* ---------- stores ---------- */
 
 function storesEditor(store: Store): HTMLElement {
   const box = h('div', {});
+  let list: HTMLElement;
   const draw = () => {
     const stores = store.allStores();
     const used = (s: string) => [...store.products.values()].filter((p) => !p.archived && p.stores.includes(s)).length;
     const save = (next: string[]) => store.dispatch({ type: 'household.update', id: store.householdId, fields: { stores: next } });
     fill(box,
-      h('ul', { class: 'store-list' }, stores.map((s, i) => h('li', { style: tint(storeSlot(store.household, stores, s)) },
+      list = h('ul', { class: 'store-list' }, stores.map((s) => h('li', { style: tint(storeSlot(store.household, stores, s)), 'data-id': s },
+        grip(s),
         h('span', { class: 'store-swatch', 'aria-hidden': 'true' }),
         h('span', { class: 'store-li-name' }, s, h('span', { class: 'muted' }, `${used(s)}品`)),
-        h('button', { class: 'text-btn', 'aria-label': `${s} を上へ`, disabled: i === 0, onClick: () => { const n = [...stores]; [n[i - 1], n[i]] = [n[i], n[i - 1]]; save(n); draw(); } }, '上へ'),
         h('button', { class: 'text-btn', onClick: () => editStore(store, s, draw) }, '編集')))),
       h('div', { class: 'bar' }, h('button', { class: 'tonal', onClick: () => addStoreDialog(store, () => draw()) }, '＋ お店を追加')));
+    sortable(list, { item: 'li', onEnd: (ids) => { save(ids); draw(); } });
   };
   draw();
   return box;
@@ -164,7 +224,7 @@ export function importDialog(store: Store) {
           stores: item.stores, min_qty: 1, target_qty: null, note: '', archived: false });
       }
       if (item.needed && addNeeded.checked && !store.shopping.some((s) => s.product_id === id)) {
-        store.dispatch({ type: 'shopping.add', item: { id: crypto.randomUUID(), household_id: store.householdId, product_id: id, name: item.name, qty: null, store: null, created_at: new Date().toISOString() } });
+        store.addShoppingItem({ product_id: id, name: item.name });
       }
     }
     sh.close();

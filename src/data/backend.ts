@@ -9,6 +9,7 @@ export type Op =
   | { type: 'event.delete'; id: string }
   | { type: 'shopping.add'; item: ShoppingItem }
   | { type: 'shopping.delete'; id: string }
+  | { type: 'shopping.update'; id: string; fields: Partial<Pick<ShoppingItem, 'sort_order' | 'qty' | 'name' | 'store'>> }
   | { type: 'household.update'; id: string; fields: Partial<Pick<Household, 'name' | 'lead_days' | 'cover_days' | 'stores' | 'store_colors'>> };
 
 export interface Snapshot {

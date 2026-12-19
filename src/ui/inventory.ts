@@ -7,8 +7,9 @@ import { storeTag, storeSlot, tint } from './colors';
 import { fill, h } from './dom';
 import { newProduct, openProduct, quickChange } from './product';
 import { scanToFind } from './scanner';
+import { grip, sortable } from './sortable';
 
-const ui = { query: '', store: '', sort: 'status' as 'status' | 'name' | 'place' };
+const ui = { query: '', store: '', sort: 'status' as 'status' | 'name' | 'place' | 'manual' };
 const ORDER: Record<Status, number> = { out: 0, low: 1, ok: 2, unknown: 3 };
 
 export function renderInventory(store: Store, root: HTMLElement, goShopping: () => void) {
@@ -22,6 +23,7 @@ export function renderInventory(store: Store, root: HTMLElement, goShopping: () 
     let items = store.activeProducts().filter((p) =>
       (!q || normalizeName(p.name).includes(q) || p.barcode === ui.query.trim()) && (!ui.store || p.stores.includes(ui.store)));
     if (ui.sort === 'status') items = items.sort((a, b) => ORDER[store.forecast(a.id).status] - ORDER[store.forecast(b.id).status] || (store.forecast(a.id).daysLeft ?? 1e9) - (store.forecast(b.id).daysLeft ?? 1e9));
+    if (ui.sort === 'manual') items = items.sort((a, b) => a.sort_order - b.sort_order || a.name.localeCompare(b.name, 'ja'));
     if (ui.sort === 'place') items = items.sort((a, b) => (a.location || '～').localeCompare(b.location || '～', 'ja'));
 
     if (!store.products.size) {
@@ -40,7 +42,8 @@ export function renderInventory(store: Store, root: HTMLElement, goShopping: () 
       if (ui.sort === 'place' && p.location !== lastPlace) { lastPlace = p.location; rows.push(h('h3', { class: 'group' }, p.location || '場所未設定')); }
       // the card's edge carries the colour of the store it is usually bought at
       const edge = p.stores[0] ? tint(storeSlot(store.household, stores, p.stores[0])) : '';
-      rows.push(h('div', { class: `card-row s-${f.status}`, style: edge },
+      rows.push(h('div', { class: `card-row s-${f.status} ${ui.sort === 'manual' ? 'has-grip' : ''}`, style: edge, 'data-id': p.id },
+        ui.sort === 'manual' ? grip(p.name) : null,
         h('button', { class: 'item-main', onClick: () => openProduct(store, p.id) },
           h('span', { class: 'item-text' },
             h('span', { class: 'nm' }, p.name),
@@ -66,9 +69,11 @@ export function renderInventory(store: Store, root: HTMLElement, goShopping: () 
       stores.map((s) => h('button', { class: 'chip-btn store-chip', style: tint(storeSlot(store.household, stores, s)), 'aria-pressed': String(ui.store === s),
         onClick: () => { ui.store = s; renderInventory(store, root, goShopping); } }, s))) : null,
     h('div', { class: 'sortbar' }, h('span', { class: 'muted' }, '並び順'),
-      h('div', { class: 'seg' }, ([['status', '要注意順'], ['name', '名前'], ['place', '場所']] as const).map(([v, label]) =>
+      h('div', { class: 'seg' }, ([['status', '要注意順'], ['name', '名前'], ['place', '場所'], ['manual', '手動']] as const).map(([v, label]) =>
         h('button', { 'aria-pressed': String(ui.sort === v), onClick: () => { ui.sort = v; renderInventory(store, root, goShopping); } }, label)))),
     list);
+  // in manual order, drag the grip to move a product (only among the ones currently shown)
+  sortable(list, { item: '.card-row', onEnd: (ids) => store.reorder(ids.map((id) => ({ kind: 'product' as const, id }))) });
   drawList();
   return { refresh: drawList };
 }

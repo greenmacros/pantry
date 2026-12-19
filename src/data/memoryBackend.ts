@@ -120,6 +120,11 @@ export class MemoryBackend implements Backend {
       case 'shopping.add':
         if (!db.shopping.some((s) => s.id === op.item.id)) db.shopping.push(op.item);
         break;
+      case 'shopping.update': {
+        const it = db.shopping.find((x) => x.id === op.id);
+        if (it) Object.assign(it, op.fields);
+        break;
+      }
       case 'shopping.delete':
         db.shopping = db.shopping.filter((s) => s.id !== op.id);
         break;

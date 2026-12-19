@@ -1,8 +1,9 @@
 // Barcode scanning with the camera. Uses the browser's BarcodeDetector where it exists (Android Chrome),
 // otherwise a WebAssembly build of ZXing (iPhone Safari). Both are loaded only when the scanner opens.
 import type { Store } from '../data/store';
-import { h, toast } from './dom';
-import { newProduct, openProduct } from './product';
+import { add, h, sheet } from './dom';
+import { assignBarcode, newProduct, openProduct } from './product';
+import { pickProducts } from './picker';
 
 const FORMATS = ['ean_13', 'ean_8', 'upc_a', 'upc_e', 'code_128', 'code_39', 'itf', 'qr_code'] as const;
 
@@ -88,8 +89,26 @@ export function scanToFind(store: Store) {
       if (p.archived) store.saveProduct({ ...p, archived: false });
       openProduct(store, p.id);
     } else {
-      toast('新しい商品です。名前を入れてください');
-      newProduct(store, { barcode: code });
+      unknownBarcode(store, code);
     }
   });
+}
+
+/** A code nobody has yet: a new product, or one registered earlier by name only. */
+function unknownBarcode(store: Store, code: string) {
+  const sh = sheet('登録されていないバーコード');
+  const withoutCode = store.activeProducts().filter((p) => !p.barcode).length;
+  add(sh.body,
+    h('p', { class: 'barcode-val big' }, code),
+    h('div', { class: 'stack' },
+      h('button', { class: 'primary big-btn', disabled: !withoutCode, onClick: () => {
+        sh.close();
+        pickProducts(store, {
+          title: 'どの商品のバーコード？', multiple: false,
+          disabled: (p) => (p.barcode ? 'バーコード登録済み' : null),
+          onPick: ([p]) => { if (assignBarcode(store, p, code)) openProduct(store, p.id); },
+        });
+      } }, '登録済みの商品に付ける'),
+      h('button', { class: 'big-btn', onClick: () => { sh.close(); newProduct(store, { barcode: code }); } }, '新しい商品として登録')),
+    withoutCode ? h('p', { class: 'muted center' }, `バーコード未登録の商品 ${withoutCode}件`) : null);
 }

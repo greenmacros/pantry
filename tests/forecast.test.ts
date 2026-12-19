@@ -11,7 +11,7 @@ const ev = (daysAgo: number, delta: number, kind: EventKind, price: number | nul
 });
 const product = (over: Partial<Product> = {}): Product => ({
   id: 'p', household_id: 'h', name: '牛乳', barcode: null, category: '飲み物', location: '冷蔵庫', unit: '本', stores: [],
-  qty: 0, rev: 0, min_qty: 1, target_qty: null, note: '', archived: false,
+  qty: 0, rev: 0, min_qty: 1, target_qty: null, note: '', archived: false, sort_order: 0,
   created_at: new Date(NOW - 120 * DAY).toISOString(), ...over,
 });
 const S = { lead_days: 5, cover_days: 14 };

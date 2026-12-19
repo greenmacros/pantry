@@ -1,10 +1,11 @@
 // 買い物: what to buy, grouped by store. Pick the store you are in to see only what can be bought there.
 import { qtyFmt } from '../core/format';
-import { normalizeName } from '../core/importList';
 import type { Product, ShoppingItem } from '../core/types';
-import type { Store } from '../data/store';
+import type { SortRef, Store } from '../data/store';
 import { storeSlot, storeTag, tint } from './colors';
 import { fill, h, toast } from './dom';
+import { pickProducts } from './picker';
+import { grip, sortable } from './sortable';
 import { addStoreDialog } from './stores';
 import { openProduct, purchaseDialog } from './product';
 
@@ -13,6 +14,9 @@ const NO_STORE = 'お店未設定';
 
 export interface Need {
   key: string;
+  /** what drag and drop reorders: the product itself, or a free list item */
+  ref: SortRef;
+  order: number;
   name: string;
   product: Product | null;
   item: ShoppingItem | null;
@@ -34,15 +38,15 @@ export function needs(store: Store): Need[] {
     const state = f.status === 'out' ? '在庫なし' : f.status === 'low' ? `残り${qtyFmt(store.qty(p.id))}${p.unit}` : '';
     // a suggested amount only means something once the product has history
     const amount = f.status === 'unknown' ? '' : `目安 ${f.suggestedQty}${p.unit}`;
-    out.push({ key: p.id, name: p.name, product: p, item, stores: p.stores, auto: f.needsBuying,
+    out.push({ key: p.id, ref: { kind: 'product', id: p.id }, order: p.sort_order, name: p.name, product: p, item, stores: p.stores, auto: f.needsBuying,
       reason: [state, amount].filter(Boolean).join(' · ') });
   }
   for (const s of store.shopping) {
     if (s.product_id && seen.has(s.product_id)) continue;
     if (s.product_id && store.products.get(s.product_id)?.archived) continue;
-    out.push({ key: s.id, name: s.name, product: null, item: s, stores: s.store ? [s.store] : [], reason: s.qty ? `${qtyFmt(s.qty)}` : '', auto: false });
+    out.push({ key: s.id, ref: { kind: 'item', id: s.id }, order: s.sort_order, name: s.name, product: null, item: s, stores: s.store ? [s.store] : [], reason: s.qty ? `${qtyFmt(s.qty)}` : '', auto: false });
   }
-  return out;
+  return out.sort((a, b) => a.order - b.order || a.name.localeCompare(b.name, 'ja'));
 }
 
 export const needCount = (store: Store) => needs(store).length;
@@ -69,7 +73,8 @@ export function renderShopping(store: Store, root: HTMLElement) {
   };
 
   const stTint = (name: string) => tint(storeSlot(store.household, stores, name));
-  const row = (n: Need) => h('div', { class: `shop-row ${n.auto ? 'auto' : ''}` },
+  const row = (n: Need) => h('div', { class: `shop-row ${n.auto ? 'auto' : ''}`, 'data-id': `${n.ref.kind}:${n.ref.id}` },
+    grip(n.name),
     h('button', { class: 'check-btn', 'aria-label': `${n.name} を買った`, onClick: () => bought(n) }),
     h('button', { class: 'item-main', onClick: () => { if (n.product) openProduct(store, n.product.id); } },
       h('span', { class: 'item-text' },
@@ -80,24 +85,32 @@ export function renderShopping(store: Store, root: HTMLElement) {
           n.stores.filter((s) => s !== (ui.store || n.stores[0])).map((s) => storeTag(store.household, stores, s, 'mini'))))),
     n.item ? h('button', { class: 'remove', 'aria-label': `${n.name} をリストから消す`, onClick: () => remove(n) }, '消す') : null);
 
-  // the add box: a known product name links to it, anything else is a free item for the selected store
-  const addInput = h('input', { type: 'text', placeholder: ui.store ? `${ui.store}で買うものを追加` : '買うものを追加', list: 'dl-products', 'aria-label': '買うものを追加' });
-  const addItem = () => {
-    const v = addInput.value.trim();
-    if (!v) return;
-    const p = store.activeProducts().find((x) => normalizeName(x.name) === normalizeName(v));
-    if (p && store.shopping.some((s) => s.product_id === p.id)) { toast('もうリストにあります'); addInput.value = ''; return; }
-    store.dispatch({ type: 'shopping.add', item: {
-      id: crypto.randomUUID(), household_id: store.householdId, product_id: p?.id ?? null, name: p?.name ?? v, qty: null,
-      store: p ? null : ui.store || null, created_at: new Date().toISOString(),
-    } });
-    addInput.value = '';
-  };
-  addInput.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); addItem(); } });
+  // add from the product list; something not registered can still be typed in the picker's search box
+  const onList = new Set(all.map((n) => n.product?.id).filter(Boolean));
+  const openPicker = () => pickProducts(store, {
+    title: ui.store ? `${ui.store}で買うもの` : '買い物リストに追加',
+    storeFilter: ui.store,
+    multiple: true,
+    disabled: (p) => (onList.has(p.id) ? 'リストにあります' : null),
+    onPick: (ps) => {
+      for (const p of ps) {
+        store.addShoppingItem({ product_id: p.id, name: p.name });
+      }
+      toast(`${ps.length}件を追加しました`);
+    },
+    freeText: {
+      label: '商品登録せずにリストだけに追加',
+      onAdd: (name, where) => { store.addShoppingItem({ name, store: where || ui.store || null }); },
+    },
+  });
 
   const group = (name: string, ns: Need[]) => h('section', { class: 'store-group', style: name === NO_STORE ? '' : stTint(name) },
     h('header', {}, h('span', { class: 'store-name' }, name), h('span', { class: 'count' }, `${ns.length}件`)),
-    h('div', {}, ns.map(row)));
+    makeSortable(h('div', { class: 'group-rows' }, ns.map(row))));
+  const makeSortable = (el: HTMLElement) => {
+    sortable(el, { item: '.shop-row', onEnd: (ids) => store.reorder(ids.map((x) => { const [kind, id] = x.split(':'); return { kind: kind as SortRef['kind'], id }; })) });
+    return el;
+  };
 
   let body: (HTMLElement | null)[];
   if (!all.length) {
@@ -119,12 +132,11 @@ export function renderShopping(store: Store, root: HTMLElement) {
   }
 
   fill(root,
-    h('datalist', { id: 'dl-products' }, store.activeProducts().map((p) => h('option', { value: p.name }))),
     h('div', { class: 'chips scroll', role: 'group', 'aria-label': 'お店' },
       h('button', { class: 'chip-btn', 'aria-pressed': String(!ui.store), onClick: () => { ui.store = ''; renderShopping(store, root); } }, 'すべて', h('span', { class: 'chip-count' }, String(all.length))),
       stores.map((s) => h('button', { class: 'chip-btn store-chip', style: stTint(s), 'aria-pressed': String(ui.store === s), onClick: () => { ui.store = s; renderShopping(store, root); } },
         s, countIn(s) ? h('span', { class: 'chip-count' }, String(countIn(s))) : null)),
       h('button', { class: 'chip-btn add-chip', onClick: () => addStoreDialog(store, (name) => { ui.store = name; renderShopping(store, root); }) }, '＋ お店')),
-    h('div', { class: 'toolbar' }, addInput, h('button', { class: 'tonal', onClick: addItem }, '追加')),
+    h('button', { class: 'add-wide', onClick: openPicker }, ui.store ? `＋ ${ui.store}で買うものを追加` : '＋ 買うものを追加'),
     ...body);
 }
