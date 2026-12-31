@@ -1,5 +1,5 @@
 // A single-device backend kept in localStorage. Used for demo mode (no Supabase configured) and in tests.
-// It mirrors the server's rules that matter to the app: idempotent ops, qty maintained from events, rev bumps.
+// It mirrors the server's rules that matter to the app: idempotent ops, rev bumped by events.
 import type { Household, Member, Product, Session, ShoppingItem, StockEvent } from '../core/types';
 import { BackendError, newId, type Backend, type Op, type Snapshot } from './backend';
 
@@ -48,7 +48,7 @@ export class MemoryBackend implements Backend {
     return this.db.households.filter((h) => this.db.members.some((m) => m.household_id === h.id && m.user_id === DEMO_USER));
   }
   async createHousehold(name: string, displayName: string) {
-    const h: Household = { id: newId(), name, lead_days: 5, cover_days: 14, stores: [], store_colors: {} };
+    const h: Household = { id: newId(), name, stores: [], store_colors: {} };
     this.db.households.push(h);
     this.db.members.push({ household_id: h.id, user_id: DEMO_USER, role: 'owner', display_name: displayName });
     this.save();
@@ -88,7 +88,7 @@ export class MemoryBackend implements Backend {
         if (op.product.barcode && db.products.some((p) => p.id !== op.product.id && p.household_id === op.product.household_id && p.barcode === op.product.barcode)) {
           throw new BackendError('duplicate barcode', false);
         }
-        if (!existing) db.products.push({ ...op.product, qty: 0, rev: 0, created_at: new Date().toISOString() });
+        if (!existing) db.products.push({ ...op.product, rev: 0, created_at: new Date().toISOString() });
         result = { product: structuredClone(product(op.product.id)!) };
         break;
       }
@@ -102,7 +102,6 @@ export class MemoryBackend implements Backend {
         if (!p) throw new BackendError('product not found', false);
         if (!db.events.some((e) => e.id === op.event.id)) {
           db.events.push({ ...op.event, user_id: DEMO_USER });
-          p.qty += op.event.delta;
           p.rev += 1;
         }
         result = { product: structuredClone(p) };
@@ -113,7 +112,7 @@ export class MemoryBackend implements Backend {
         if (i < 0) return { product: null };
         const [e] = db.events.splice(i, 1);
         const p = product(e.product_id);
-        if (p) { p.qty -= e.delta; p.rev += 1; }
+        if (p) { p.rev += 1; }
         result = { product: p ? structuredClone(p) : null };
         break;
       }

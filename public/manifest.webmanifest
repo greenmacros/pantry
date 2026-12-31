@@ -2,7 +2,7 @@
   "id": "./",
   "name": "Pantry",
   "short_name": "Pantry",
-  "description": "家の在庫と買い物リストを共有するアプリ",
+  "description": "家の買い物リストを共有するアプリ",
   "lang": "ja",
   "start_url": "./",
   "scope": "./",

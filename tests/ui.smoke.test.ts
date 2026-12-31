@@ -9,7 +9,7 @@ const btn = (txt: string, root: ParentNode = document) =>
 const type = (el: HTMLInputElement | HTMLTextAreaElement, v: string) => { el.value = v; el.dispatchEvent(new Event('input')); };
 
 describe('ui smoke (demo backend)', () => {
-  it('signs in, imports a list by store, records use and purchases, and analyses', async () => {
+  it('signs in, imports a list by store, ticks things off, and keeps the purchase dates', async () => {
     window.scrollTo = () => {};
     document.body.innerHTML = '<div id="app"></div>';
     localStorage.clear();
@@ -21,7 +21,7 @@ describe('ui smoke (demo backend)', () => {
     // the app opens on the shopping list
     expect(q('nav [aria-current="page"]').textContent).toContain('買い物');
     expect(q('.empty-state').textContent).toContain('今は買うものはありません');
-    btn('在庫').click(); await wait();
+    btn('商品').click(); await wait();
     expect(q('.empty-state').textContent).toContain('まだ商品がありません');
 
     // import from settings
@@ -46,14 +46,13 @@ describe('ui smoke (demo backend)', () => {
     // filter by store: 薬局 shows 豆乳 only
     btn('薬局').click(); await wait();
     expect([...document.querySelectorAll('.shop-row .nm, .card-row .nm')].map((e) => e.textContent)).toEqual(['豆乳']);
-    // buy it there
-    (q('.shop-row .check-btn')).click();
-    const sheet = q('.sheet');
-    type(sheet.querySelectorAll<HTMLInputElement>('input[type=number]')[0], '2');
-    type(sheet.querySelectorAll<HTMLInputElement>('input[type=number]')[1], '398');
-    expect(sheet.querySelector<HTMLSelectElement>('select')!.value).toBe('薬局');
-    btn('記録する', sheet).click();
-    await wait();
+    // one tap: it leaves the list, no questions asked
+    q('.shop-row .check-btn').click(); await wait();
+    expect(document.querySelectorAll('.shop-row')).toHaveLength(0);
+    expect(q('.overlay')).toBeNull();
+    btn('元に戻す').click(); await wait();
+    expect(document.querySelectorAll('.shop-row')).toHaveLength(1);
+    q('.shop-row .check-btn').click(); await wait();
     expect(document.querySelectorAll('.shop-row')).toHaveLength(0);
 
     // add from the list (no typing): pick ゴミ袋 and バナナ is already listed
@@ -67,37 +66,39 @@ describe('ui smoke (demo backend)', () => {
     await wait();
     expect([...document.querySelectorAll('.shop-row .nm')].map((e) => e.textContent)).toContain('ゴミ袋');
 
-    // inventory: 豆乳 now 2, −1 makes it 1
-    btn('在庫').click(); await wait();
-    const row = [...document.querySelectorAll('.card-row')].find((r) => r.textContent?.includes('豆乳'))!;
-    expect(row.querySelector('.meta')!.textContent).toContain('2個');
-    btn('−', row).click();
-    await wait();
-    const row2 = [...document.querySelectorAll('.card-row')].find((r) => r.textContent?.includes('豆乳'))!;
-    expect(row2.querySelector('.meta')!.textContent).toContain('1個');
-    // 1 ≤ min_qty 1 → low → the banner and badge show it
-    expect(q('.alert').textContent).toContain('そろそろ買うもの');
-    // undo from the toast
-    btn('元に戻す').click(); await wait();
-    const row3 = [...document.querySelectorAll('.card-row')].find((r) => r.textContent?.includes('豆乳'))!;
-    expect(row3.querySelector('.meta')!.textContent).toContain('2個');
+    // something new: typing its name registers it and puts it on the list
+    btn('＋ 買うものを追加').click();
+    type(q<HTMLInputElement>('.sheet input[type=search]'), 'パン');
+    btn('「パン」を追加', q('.sheet')).click(); await wait();
+    expect([...document.querySelectorAll('.shop-row .nm')].map((e) => e.textContent)).toContain('パン');
+
+    // products: when it was last bought, and one tap to list it again
+    btn('商品').click(); await wait();
+    const row = (name: string) => [...document.querySelectorAll<HTMLElement>('.card-row')].find((r) => r.querySelector('.nm')!.textContent === name)!;
+    expect(row('豆乳').textContent).toContain('前回 今日');
+    expect(row('パン').querySelector<HTMLButtonElement>('.to-list')!.disabled).toBe(true);
+    row('豆乳').querySelector<HTMLButtonElement>('.to-list')!.click(); await wait();
+    expect(row('豆乳').querySelector<HTMLButtonElement>('.to-list')!.disabled).toBe(true);
 
     // search keeps focus while typing
     const search = q<HTMLInputElement>('input[type=search]');
     search.focus();
     type(search, 'バナ');
-    expect([...document.querySelectorAll('.shop-row .nm, .card-row .nm')].map((e) => e.textContent)).toEqual(['バナナ']);
-
-    // product detail and analysis
+    expect([...document.querySelectorAll('.card-row .nm')].map((e) => e.textContent)).toEqual(['バナナ']);
     type(search, '');
-    [...document.querySelectorAll<HTMLElement>('.item-main')].find((b) => b.textContent?.includes('豆乳'))!.click();
-    expect(q('.sheet .big').textContent).toContain('2');
-    expect(q('.sheet .history').textContent).toContain('購入');
+
+    // detail
+    row('豆乳').querySelector<HTMLElement>('.item-main')!.click();
+    expect(q('.sheet .history').textContent).toContain('薬局');
     expect(q('.sheet .barcode-row').textContent).toContain('未登録');
     btn('✕', q('.sheet')).click();
-    btn('分析').click(); await wait();
-    expect(q('.tiles').textContent).toContain('398');
-    expect(document.querySelectorAll('.chart .bar-mark')).toHaveLength(1);
-    expect(q('.hbars').textContent).toContain('薬局');
+
+    // the log: one purchase, today, at 薬局; taking it back removes it
+    btn('記録').click(); await wait();
+    expect(q('.log-day').textContent).toBe('今日');
+    expect([...document.querySelectorAll('.log-row .nm')].map((e) => e.textContent)).toEqual(['豆乳']);
+    expect(q('.log-row').textContent).toContain('薬局');
+    btn('取消').click(); await wait();
+    expect(q('.empty-state').textContent).toContain('まだ記録がありません');
   });
 });

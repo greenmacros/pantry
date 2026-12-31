@@ -10,7 +10,7 @@ export type Op =
   | { type: 'shopping.add'; item: ShoppingItem }
   | { type: 'shopping.delete'; id: string }
   | { type: 'shopping.update'; id: string; fields: Partial<Pick<ShoppingItem, 'sort_order' | 'qty' | 'name' | 'store'>> }
-  | { type: 'household.update'; id: string; fields: Partial<Pick<Household, 'name' | 'lead_days' | 'cover_days' | 'stores' | 'store_colors'>> };
+  | { type: 'household.update'; id: string; fields: Partial<Pick<Household, 'name' | 'stores' | 'store_colors'>> };
 
 export interface Snapshot {
   household: Household;
@@ -51,7 +51,7 @@ export interface Backend {
   updateDisplayName(householdId: string, name: string): Promise<void>;
 
   load(householdId: string, sinceIso: string): Promise<Snapshot>;
-  /** Applies one op. For stock events it returns the product with its new server quantity. */
+  /** Applies one op. For stock events it returns the product with its new rev. */
   apply(op: Op): Promise<{ product?: Product | null }>;
   subscribe(householdId: string, onChange: (c: Change) => void, onReconnect: () => void): () => void;
 }

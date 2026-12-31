@@ -7,44 +7,35 @@ import { fill, h, toast } from './dom';
 import { pickProducts } from './picker';
 import { grip, sortable } from './sortable';
 import { addStoreDialog } from './stores';
-import { openProduct, purchaseDialog } from './product';
+import { addToShopping, buyWithToast, openProduct } from './product';
 
 const ui = { store: '' };
 const NO_STORE = 'お店未設定';
 
-export interface Need {
-  key: string;
-  /** what drag and drop reorders: the product itself, or a free list item */
+interface Need {
+  /** what drag and drop reorders: the product itself, or a list item without a product */
   ref: SortRef;
   order: number;
   name: string;
   product: Product | null;
-  item: ShoppingItem | null;
+  item: ShoppingItem;
   /** Stores where it can be bought, preferred first. */
   stores: string[];
-  reason: string;
-  auto: boolean;
 }
 
-/** Products the forecast flags plus manual items, without duplicates. */
-export function needs(store: Store): Need[] {
+/** What people put on the list, each product once. */
+function needs(store: Store): Need[] {
   const out: Need[] = [];
   const seen = new Set<string>();
-  for (const p of store.activeProducts()) {
-    const f = store.forecast(p.id);
-    const item = store.shopping.find((s) => s.product_id === p.id) ?? null;
-    if (!f.needsBuying && !item) continue;
-    seen.add(p.id);
-    const state = f.status === 'out' ? '在庫なし' : f.status === 'low' ? `残り${qtyFmt(store.qty(p.id))}${p.unit}` : '';
-    // a suggested amount only means something once the product has history
-    const amount = f.status === 'unknown' ? '' : `目安 ${f.suggestedQty}${p.unit}`;
-    out.push({ key: p.id, ref: { kind: 'product', id: p.id }, order: p.sort_order, name: p.name, product: p, item, stores: p.stores, auto: f.needsBuying,
-      reason: [state, amount].filter(Boolean).join(' · ') });
-  }
   for (const s of store.shopping) {
-    if (s.product_id && seen.has(s.product_id)) continue;
-    if (s.product_id && store.products.get(s.product_id)?.archived) continue;
-    out.push({ key: s.id, ref: { kind: 'item', id: s.id }, order: s.sort_order, name: s.name, product: null, item: s, stores: s.store ? [s.store] : [], reason: s.qty ? `${qtyFmt(s.qty)}` : '', auto: false });
+    const p = s.product_id ? store.products.get(s.product_id) : undefined;
+    if (p) {
+      if (p.archived || seen.has(p.id)) continue;
+      seen.add(p.id);
+      out.push({ ref: { kind: 'product', id: p.id }, order: p.sort_order, name: p.name, product: p, item: s, stores: p.stores });
+    } else {
+      out.push({ ref: { kind: 'item', id: s.id }, order: s.sort_order, name: s.name, product: null, item: s, stores: s.store ? [s.store] : [] });
+    }
   }
   return out.sort((a, b) => a.order - b.order || a.name.localeCompare(b.name, 'ja'));
 }
@@ -57,35 +48,30 @@ export function renderShopping(store: Store, root: HTMLElement) {
   if (ui.store && !stores.includes(ui.store)) ui.store = '';
   const countIn = (s: string) => all.filter((n) => n.stores.includes(s)).length;
 
-  const bought = (n: Need) => {
-    if (n.product) purchaseDialog(store, n.product, ui.store || undefined);
-    else if (n.item) {
-      const item = n.item;
-      store.dispatch({ type: 'shopping.delete', id: item.id });
-      toast(`${n.name} を買いました`, { label: '元に戻す', fn: () => store.dispatch({ type: 'shopping.add', item }) });
-    }
-  };
+  // one tap: gone from the list, and the date is kept in 記録
+  const bought = (n: Need) =>
+    buyWithToast(store, n.product ?? store.ensureProduct(n.name, n.item.store), ui.store || n.stores[0] || null, n.item);
   const remove = (n: Need) => {
-    if (!n.item) return;
-    const item = n.item;
-    store.dispatch({ type: 'shopping.delete', id: item.id });
-    toast(`${n.name} を消しました`, { label: '元に戻す', fn: () => store.dispatch({ type: 'shopping.add', item }) });
+    // both people may have added the same product: take every copy off
+    const items = store.shopping.filter((s) => s.id === n.item.id || (n.product && s.product_id === n.product.id));
+    for (const s of items) store.dispatch({ type: 'shopping.delete', id: s.id });
+    toast(`${n.name} を消しました`, { label: '元に戻す', fn: () => { for (const s of items) store.dispatch({ type: 'shopping.add', item: s }); } });
   };
 
   const stTint = (name: string) => tint(storeSlot(store.household, stores, name));
-  const row = (n: Need) => h('div', { class: `shop-row ${n.auto ? 'auto' : ''}`, 'data-id': `${n.ref.kind}:${n.ref.id}` },
+  const row = (n: Need) => h('div', { class: 'shop-row', 'data-id': `${n.ref.kind}:${n.ref.id}` },
     grip(n.name),
     h('button', { class: 'check-btn', 'aria-label': `${n.name} を買った`, onClick: () => bought(n) }),
     h('button', { class: 'item-main', onClick: () => { if (n.product) openProduct(store, n.product.id); } },
       h('span', { class: 'item-text' },
         h('span', { class: 'nm' }, n.name),
         h('span', { class: 'meta' },
-          n.reason ? h('span', { class: `state ${n.auto ? 'st-low' : ''}` }, n.reason) : null,
+          n.item.qty ? h('span', {}, `×${qtyFmt(n.item.qty)}`) : null,
           // other places it can be bought
           n.stores.filter((s) => s !== (ui.store || n.stores[0])).map((s) => storeTag(store.household, stores, s, 'mini'))))),
-    n.item ? h('button', { class: 'remove', 'aria-label': `${n.name} をリストから消す`, onClick: () => remove(n) }, '消す') : null);
+    h('button', { class: 'remove', 'aria-label': `${n.name} をリストから消す`, onClick: () => remove(n) }, '消す'));
 
-  // add from the product list; something not registered can still be typed in the picker's search box
+  // add from the product list; a name typed in the picker's search box that isn't there yet gets registered
   const onList = new Set(all.map((n) => n.product?.id).filter(Boolean));
   const openPicker = () => pickProducts(store, {
     title: ui.store ? `${ui.store}で買うもの` : '買い物リストに追加',
@@ -99,8 +85,8 @@ export function renderShopping(store: Store, root: HTMLElement) {
       toast(`${ps.length}件を追加しました`);
     },
     freeText: {
-      label: '商品登録せずにリストだけに追加',
-      onAdd: (name, where) => { store.addShoppingItem({ name, store: where || ui.store || null }); },
+      label: '商品にも登録されます',
+      onAdd: (name, where) => addToShopping(store, store.ensureProduct(name, where || ui.store)),
     },
   });
 
@@ -115,7 +101,7 @@ export function renderShopping(store: Store, root: HTMLElement) {
   let body: (HTMLElement | null)[];
   if (!all.length) {
     body = [h('div', { class: 'empty-state' }, h('p', { class: 'empty-title' }, '今は買うものはありません'),
-      h('p', { class: 'muted' }, '在庫が減ると自動でここに出ます。'))];
+      h('p', { class: 'muted' }, '上のボタンか「商品」タブから追加できます。'))];
   } else if (ui.store) {
     const here = all.filter((n) => n.stores.includes(ui.store));
     const elsewhere = all.length - here.length;

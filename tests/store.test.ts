@@ -18,8 +18,8 @@ let store: Store;
 let pid: string;
 
 const fields = (over: Partial<ProductInput> = {}): ProductInput => ({
-  id: crypto.randomUUID(), household_id: store.householdId, name: '牛乳', barcode: '490', category: '', location: '', unit: '本',
-  stores: ['スーパ'], min_qty: 1, target_qty: null, note: '', archived: false, ...over,
+  id: crypto.randomUUID(), household_id: store.householdId, name: '牛乳', barcode: '490', category: '',
+  stores: ['スーパ'], note: '', archived: false, ...over,
 });
 
 beforeEach(async () => {
@@ -40,62 +40,93 @@ describe('Store', () => {
   it('creates products, adds their stores to the household, and finds by barcode', () => {
     expect(store.findByBarcode('490')?.name).toBe('牛乳');
     expect(store.household.stores).toEqual(['スーパ']);
-    expect(store.forecast(pid).status).toBe('unknown');
   });
 
-  it('quantities follow events and survive a reload from the server', async () => {
-    store.addEvent(pid, 3, 'purchase', { price: 300, store: 'スーパ' });
-    store.addEvent(pid, -1, 'consume');
+  it('buying takes the product off the list and records when and where', async () => {
+    store.addShoppingItem({ product_id: pid, name: '牛乳' });
+    store.addShoppingItem({ product_id: pid, name: '牛乳' }); // both people added it
+    const before = Date.now();
+    store.buy(store.products.get(pid)!, '薬局');
     await store.flush();
-    expect(store.qty(pid)).toBe(2);
-    expect(store.pendingCount()).toBe(0);
     await store.reload();
-    expect(store.qty(pid)).toBe(2);
-    expect(store.forecast(pid).status).toBe('ok');
+    expect(store.shopping).toHaveLength(0);
+    expect(store.purchases()).toHaveLength(1);
+    const e = store.lastPurchases().get(pid)!;
+    expect([e.kind, e.delta, e.store]).toEqual(['purchase', 1, '薬局']);
+    expect(Date.parse(e.created_at)).toBeGreaterThanOrEqual(before);
   });
 
-  it('offline: changes show at once, queue up, survive an app restart, and sync later', async () => {
-    backend.offline = true;
-    store.addEvent(pid, 5, 'purchase');
-    store.addEvent(pid, -2, 'consume');
+  it('undo puts it back on the list and removes the record', async () => {
+    const item = store.addShoppingItem({ product_id: pid, name: '牛乳' });
+    const undo = store.buy(store.products.get(pid)!, null);
+    await store.flush();
+    undo();
+    await store.flush();
+    await store.reload();
+    expect(store.shopping.map((s) => s.id)).toEqual([item.id]);
+    expect(store.purchases()).toHaveLength(0);
+  });
+
+  it('undo while the purchase is still being sent also reaches the server', async () => {
+    const item = store.addShoppingItem({ product_id: pid, name: '牛乳' });
+    await store.flush();
+    let release!: () => void;
+    const gate = new Promise<void>((r) => { release = r; });
+    const apply = backend.apply.bind(backend);
+    backend.apply = async (op) => { const res = await apply(op); if (op.type === 'event.add') await gate; return res; };
+    const undo = store.buy(store.products.get(pid)!, null);
     await tick();
-    expect(store.qty(pid)).toBe(3);
-    expect(store.pendingCount()).toBe(2);
+    undo();
+    release();
+    await store.flush();
+    await store.reload();
+    expect(store.purchases()).toHaveLength(0);
+    expect(store.shopping.map((s) => s.id)).toEqual([item.id]);
+  });
+
+  it('offline: buying shows at once, survives an app restart, and syncs later', async () => {
+    store.addShoppingItem({ product_id: pid, name: '牛乳' });
+    await store.flush();
+    backend.offline = true;
+    store.buy(store.products.get(pid)!, 'スーパ');
+    await tick();
+    expect(store.shopping).toHaveLength(0);
     expect(store.online).toBe(false);
 
     // the app is closed and reopened while still offline
     store.stop();
     const again = new Store(backend, store.session, kv, store.householdId);
     await again.start();
-    expect(again.qty(pid)).toBe(3);
+    expect(again.shopping).toHaveLength(0);
+    expect(again.purchases()).toHaveLength(1);
     expect(again.pendingCount()).toBe(2);
 
     backend.offline = false;
     await again.flush();
-    expect(again.pendingCount()).toBe(0);
-    expect(again.qty(pid)).toBe(3);
     // and the server really has it
     const fresh = new Store(backend, store.session, new MemKV(), store.householdId);
     await fresh.start();
-    expect(fresh.qty(pid)).toBe(3);
+    expect(fresh.shopping).toHaveLength(0);
+    expect(fresh.purchases()).toHaveLength(1);
     again.stop(); fresh.stop();
   });
 
-  it('undo of an event the server never saw just drops it', async () => {
+  it('undo of a purchase the server never saw leaves no trace', async () => {
     backend.offline = true;
-    const e = store.addEvent(pid, -1, 'consume')!;
-    store.dispatch({ type: 'event.delete', id: e.id });
+    const undo = store.buy(store.products.get(pid)!, null);
+    await tick();
+    undo();
     expect(store.pendingCount()).toBe(0);
-    expect(store.qty(pid)).toBe(0);
-    expect(store.eventsOf(pid)).toHaveLength(0);
+    expect(store.purchases()).toHaveLength(0);
   });
 
-  it('undo of a synced event reverses the quantity', async () => {
-    const e = store.addEvent(pid, 4, 'purchase')!;
-    await store.flush();
-    store.dispatch({ type: 'event.delete', id: e.id });
-    await store.flush();
-    expect(store.qty(pid)).toBe(0);
+  it('ensureProduct reuses a product by name, brings back hidden ones, and registers new ones', () => {
+    store.saveProduct({ ...store.products.get(pid)!, archived: true });
+    const p = store.ensureProduct(' 牛乳 ', '薬局');
+    expect([p.id, p.archived, p.stores]).toEqual([pid, false, ['スーパ', '薬局']]);
+    const fresh = store.ensureProduct('パン');
+    expect([fresh.name, fresh.stores]).toEqual(['パン', []]);
+    expect(store.products.size).toBe(2);
   });
 
   it('a refused change is dropped and reported, not retried forever', async () => {
@@ -107,20 +138,12 @@ describe('Store', () => {
     expect([...store.products.values()].filter((p) => p.name === '豆乳')).toHaveLength(0);
   });
 
-  it('setCount records the difference as an adjustment', async () => {
-    store.setCount(pid, 6);
-    store.setCount(pid, 6); // no-op
-    await store.flush();
-    expect(store.qty(pid)).toBe(6);
-    expect(store.eventsOf(pid).map((e) => [e.kind, e.delta])).toEqual([['adjust', 6]]);
-  });
-
   it('saveProduct never sends server-owned fields', async () => {
     const p = store.products.get(pid)!;
     store.saveProduct({ ...p, name: '低脂肪乳' } as ProductFields);
     const op = store.outbox.at(-1)!;
     expect(op.type).toBe('product.update');
-    if (op.type === 'product.update') expect(Object.keys(op.fields)).not.toContain('qty');
+    if (op.type === 'product.update') expect(Object.keys(op.fields)).not.toContain('rev');
   });
 
   it('reorder: a subset swaps only its own positions; ties are spread out first', async () => {

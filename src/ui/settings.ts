@@ -1,7 +1,8 @@
-// 設定: a menu of subpages — stores, alert timing, theme, members, hidden products, data, app.
+// 設定: a menu of subpages — stores, theme, members, hidden products, data, app.
+import { KIND_LABEL } from '../core/format';
 import { parseShoppingList, normalizeName } from '../core/importList';
 import type { Store } from '../data/store';
-import { confirmSheet, field, h, numInput, parseNum, sheet, toast, fill, add } from './dom';
+import { confirmSheet, h, sheet, toast, fill, add } from './dom';
 import { editProduct } from './product';
 import { SLOTS, SLOT_NAMES, storeSlot, tint } from './colors';
 import { addStoreDialog } from './stores';
@@ -9,12 +10,11 @@ import { grip, sortable } from './sortable';
 import { getTheme, setTheme, type Theme } from './theme';
 import { APP_VERSION, BUILD_ID, applyWaitingUpdate, canPromptInstall, checkForUpdates, isIOS, isStandalone, promptInstall } from './pwa';
 
-type Page = 'menu' | 'stores' | 'notify' | 'display' | 'members' | 'hidden' | 'data' | 'app';
+type Page = 'menu' | 'stores' | 'display' | 'members' | 'hidden' | 'data' | 'app';
 let page: Page = 'menu';
 
 const PAGES: { id: Exclude<Page, 'menu'>; title: string }[] = [
   { id: 'stores', title: 'お店' },
-  { id: 'notify', title: '通知のタイミング' },
   { id: 'display', title: '表示' },
   { id: 'members', title: 'ふたりで使う' },
   { id: 'hidden', title: '非表示の商品' },
@@ -28,13 +28,12 @@ export function renderSettings(store: Store, root: HTMLElement, signOut: () => v
   const title = PAGES.find((x) => x.id === page)!.title;
   const body: Record<Exclude<Page, 'menu'>, () => (HTMLElement | null)[]> = {
     stores: () => [h('p', { class: 'muted' }, '買い物リストはこの順番でお店ごとに並びます。つまみをドラッグして並べ替え。'), card(storesEditor(store))],
-    notify: () => notifyPage(store),
     display: () => displayPage(),
     members: () => membersPage(store),
     hidden: () => hiddenPage(store),
     data: () => [card(h('h3', {}, '取り込み'), h('p', { class: 'muted' }, 'メモアプリの買い物リストを貼り付けて、商品とお店をまとめて登録します。'),
         h('button', { class: 'tonal', onClick: () => importDialog(store) }, 'リストを取り込む…')),
-      card(h('h3', {}, '書き出し'), h('p', { class: 'muted' }, '在庫と履歴をCSV（Excel・Numbersで開けます）で保存します。'),
+      card(h('h3', {}, '書き出し'), h('p', { class: 'muted' }, '商品と買った記録をCSV（Excel・Numbersで開けます）で保存します。'),
         h('button', { onClick: () => exportCsv(store) }, 'CSVで書き出す'))],
     app: () => [card(appBox()),
       card(h('h3', {}, 'アカウント'), h('p', {}, store.session.email), h('p', { class: 'muted' }, `バージョン ${APP_VERSION} (${BUILD_ID})`),
@@ -48,11 +47,9 @@ export function renderSettings(store: Store, root: HTMLElement, signOut: () => v
 const card = (...kids: (HTMLElement | null)[]) => h('section', { class: 'card section' }, ...kids);
 
 function menu(store: Store, go: (p: Page) => void): HTMLElement {
-  const hh = store.household;
   const hidden = [...store.products.values()].filter((p) => p.archived).length;
   const summary: Record<Exclude<Page, 'menu'>, string> = {
     stores: `${store.allStores().length}店`,
-    notify: `${hh.lead_days}日前に通知・${hh.cover_days}日分`,
     display: { auto: '自動', light: 'ライト', dark: 'ダーク' }[getTheme()],
     members: `${store.members.length}人`,
     hidden: hidden ? `${hidden}件` : 'なし',
@@ -61,24 +58,6 @@ function menu(store: Store, go: (p: Page) => void): HTMLElement {
   };
   return h('div', { class: 'menu card' }, PAGES.map((p) => h('button', { class: 'menu-row', onClick: () => go(p.id) },
     h('span', { class: 'menu-title' }, p.title), h('span', { class: 'menu-sum' }, summary[p.id]), h('span', { class: 'chev', 'aria-hidden': 'true' }, '›'))));
-}
-
-function notifyPage(store: Store) {
-  const hh = store.household;
-  const lead = numInput(hh.lead_days, { min: 0, max: 60, step: 1 });
-  const cover = numInput(hh.cover_days, { min: 1, max: 120, step: 1 });
-  const save = () => {
-    const l = parseNum(lead.value), c = parseNum(cover.value);
-    if (l === null || c === null || l < 0 || l > 60 || c < 1 || c > 120) { toast('日数を確認してください'); return; }
-    store.dispatch({ type: 'household.update', id: hh.id, fields: { lead_days: Math.round(l), cover_days: Math.round(c) } });
-    toast('保存しました');
-  };
-  return [card(
-    field('なくなる何日前に「そろそろ」にする', lead),
-    h('p', { class: 'muted' }, '使うペースから計算した「なくなる日」がこの日数以内になると、買い物リストに入ります。'),
-    field('1回の買い物で何日分買う', cover),
-    h('p', { class: 'muted' }, '「購入した」で最初に入る数（目安）の計算に使います。'),
-    h('div', { class: 'bar end' }, h('button', { class: 'primary', onClick: save }, '保存')))];
 }
 
 function displayPage() {
@@ -106,7 +85,7 @@ function membersPage(store: Store) {
         } }, '外す') : null))),
       isOwner && !store.backend.demo ? h('div', { class: 'bar' }, h('button', { class: 'primary', onClick: () => invite(store) }, 'パートナーを招待…')) : null,
       store.backend.demo ? h('p', { class: 'muted' }, 'デモモードではこの端末だけに保存されます。') : null),
-    card(h('h3', {}, '自分の表示名'), h('p', { class: 'muted' }, '履歴に「誰が」記録したかとして表示されます。'),
+    card(h('h3', {}, '自分の表示名'), h('p', { class: 'muted' }, '記録に「誰が」買ったかとして表示されます。'),
       h('div', { class: 'inline' }, myName,
         h('button', { onClick: () => store.backend.updateDisplayName(hh.id, myName.value.trim()).then(() => { toast('保存しました'); return store.reload(); }).catch((e) => toast(String(e.message ?? e))) }, '保存'))),
   ];
@@ -220,8 +199,8 @@ export function importDialog(store: Store) {
         if (stores.length !== p.stores.length) store.saveProduct({ ...p, stores, archived: false });
       } else {
         created++;
-        store.saveProduct({ id, household_id: store.householdId, name: item.name, barcode: null, category: '', location: '', unit: '個',
-          stores: item.stores, min_qty: 1, target_qty: null, note: '', archived: false });
+        store.saveProduct({ id, household_id: store.householdId, name: item.name, barcode: null, category: '',
+          stores: item.stores, note: '', archived: false });
       }
       if (item.needed && addNeeded.checked && !store.shopping.some((s) => s.product_id === id)) {
         store.addShoppingItem({ product_id: id, name: item.name });
@@ -231,7 +210,7 @@ export function importDialog(store: Store) {
     toast(`${created}件の商品を追加しました`);
   };
 
-  add(sh.body, h('p', { class: 'muted' }, 'メモアプリの買い物リストをそのまま貼り付けてください。同じ商品が複数のお店にあれば1つにまとめます。取り込んだ商品は「在庫未確認」から始まります。'),
+  add(sh.body, h('p', { class: 'muted' }, 'メモアプリの買い物リストをそのまま貼り付けてください。同じ商品が複数のお店にあれば1つにまとめます。'),
     ta, preview, h('div', { class: 'bar end' }, h('button', { class: 'primary', onClick: run }, '取り込む')));
   draw();
   ta.focus();
@@ -245,7 +224,7 @@ async function invite(store: Store) {
   try {
     const token = await store.backend.createInvite(store.householdId);
     const url = `${location.origin}${location.pathname}#invite=${token}`;
-    const text = '買い物・在庫アプリに招待します';
+    const text = '買い物リストアプリに招待します';
     fill(sh.body, 
       h('p', {}, 'このリンクをパートナーに送ってください（LINEなど）。7日間有効・1回だけ使えます。'),
       h('input', { type: 'text', readonly: true, value: url, onFocus: (e: Event) => (e.target as HTMLInputElement).select() }),
@@ -269,14 +248,14 @@ function exportCsv(store: Store) {
   const name = new Map(products.map((p) => [p.id, p.name]));
   const lines = [
     ['商品', '日時', '種類', '数量', '金額', 'お店'].join(','),
-    ...store.events.map((e) => [name.get(e.product_id), e.created_at, e.kind, e.delta, e.price, e.store].map(csvCell).join(',')),
+    ...store.events.map((e) => [name.get(e.product_id), e.created_at, KIND_LABEL[e.kind], e.delta, e.price, e.store].map(csvCell).join(',')),
   ];
-  const stock = [
-    ['商品', '在庫', '単位', 'お店', 'カテゴリ', '場所', 'バーコード'].join(','),
-    ...products.map((p) => [p.name, store.qty(p.id), p.unit, p.stores.join('/'), p.category, p.location, p.barcode].map(csvCell).join(',')),
+  const list = [
+    ['商品', 'お店', 'カテゴリ', 'バーコード', 'メモ'].join(','),
+    ...products.map((p) => [p.name, p.stores.join('/'), p.category, p.barcode, p.note].map(csvCell).join(',')),
   ];
   download(`pantry-history-${new Date().toISOString().slice(0, 10)}.csv`, '﻿' + lines.join('\n'));
-  download(`pantry-stock-${new Date().toISOString().slice(0, 10)}.csv`, '﻿' + stock.join('\n'));
+  download(`pantry-products-${new Date().toISOString().slice(0, 10)}.csv`, '﻿' + list.join('\n'));
 }
 
 function download(filename: string, text: string) {

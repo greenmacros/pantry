@@ -4,16 +4,16 @@ import type { Backend } from '../data/backend';
 import { createBackend } from '../data/config';
 import type { KV } from '../data/memoryBackend';
 import { Store } from '../data/store';
-import { renderAnalysis } from './analysis';
 import { h, toast, fill } from './dom';
-import { renderInventory } from './inventory';
+import { renderHistory } from './history';
+import { renderProducts } from './products';
 import { registerSW } from './pwa';
 import { renderSettings } from './settings';
 import { isDragging, onDragEnd } from './sortable';
 import { needCount, renderShopping } from './shopping';
 
-type Tab = 'inventory' | 'shopping' | 'analysis' | 'settings';
-const TABS: [Tab, string][] = [['inventory', '在庫'], ['shopping', '買い物'], ['analysis', '分析'], ['settings', '設定']];
+type Tab = 'shopping' | 'products' | 'history' | 'settings';
+const TABS: [Tab, string][] = [['shopping', '買い物'], ['products', '商品'], ['history', '記録'], ['settings', '設定']];
 
 const storage: KV | null = (() => { try { return window.localStorage; } catch { return null; } })();
 const INVITE_KEY = 'pantry:invite';
@@ -123,7 +123,7 @@ function renderLogin(backend: Backend) {
 
   fill(app, h('main', { class: 'login' },
     h('div', { class: 'brand' }, h('span', { class: 'brand-mark', 'aria-hidden': 'true' }), h('h1', {}, 'Pantry')),
-    h('p', { class: 'lede' }, '家の在庫と買い物を、ふたりで。'),
+    h('p', { class: 'lede' }, '家の買い物リストを、ふたりで。'),
     get(INVITE_KEY) ? h('p', { class: 'note' }, '招待を受け取りました。登録またはログインすると参加します。') : null,
     backend.demo
       ? h('div', { class: 'stack' }, h('p', { class: 'muted' }, 'サーバー未設定のため、この端末だけで動くデモモードです。'),
@@ -159,9 +159,9 @@ function renderShell(st: Store, backend: Backend) {
     const active = document.activeElement as HTMLInputElement | null;
     const label = active && view.contains(active) ? active.getAttribute('aria-label') : null;
     const sel = label ? [active!.selectionStart, active!.selectionEnd] : null;
-    if (tab === 'inventory') renderInventory(st, view, () => go('shopping'));
-    else if (tab === 'shopping') renderShopping(st, view);
-    else if (tab === 'analysis') renderAnalysis(st, view);
+    if (tab === 'shopping') renderShopping(st, view);
+    else if (tab === 'products') renderProducts(st, view);
+    else if (tab === 'history') renderHistory(st, view);
     else renderSettings(st, view, () => { st.clearCache(); void backend.signOut(); });
     if (label) {
       const again = [...view.querySelectorAll<HTMLInputElement>('input[aria-label]')].find((el) => el.getAttribute('aria-label') === label);

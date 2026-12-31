@@ -81,7 +81,7 @@ export function scan(onCode: (code: string) => void) {
   })();
 }
 
-/** Scan from the inventory: a known product opens, an unknown code starts a new product with it. */
+/** Scan from the product list: a known product opens, an unknown code starts a new product with it. */
 export function scanToFind(store: Store) {
   scan((code) => {
     const p = store.findByBarcode(code);

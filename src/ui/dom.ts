@@ -26,14 +26,6 @@ function append(el: Node, kids: Kid[]) {
   }
 }
 
-export const svgNS = 'http://www.w3.org/2000/svg';
-export function s<K extends keyof SVGElementTagNameMap>(tag: K, attrs: Record<string, string | number> = {}, ...kids: (Node | string)[]): SVGElementTagNameMap[K] {
-  const el = document.createElementNS(svgNS, tag);
-  for (const [k, v] of Object.entries(attrs)) el.setAttribute(k, String(v));
-  for (const kid of kids) el.append(kid);
-  return el;
-}
-
 /* ---------- toast ---------- */
 
 export function toast(msg: string, action?: { label: string; fn: () => void }, ms = action ? 5000 : 2500) {
@@ -78,15 +70,6 @@ export function confirmSheet(message: string, okLabel: string, danger = false): 
 
 /** A labelled field. */
 export const field = (label: string, input: HTMLElement, cls = '') => h('label', { class: cls }, label, input);
-
-export function numInput(value: number | null, attrs: Attrs = {}): HTMLInputElement {
-  return h('input', { type: 'number', inputmode: 'decimal', step: 'any', min: 0, value: value ?? '', ...attrs });
-}
-
-export const parseNum = (v: string): number | null => {
-  const n = Number(v.normalize('NFKC').replace(/[,¥￥\s]/g, ''));
-  return v.trim() === '' || !Number.isFinite(n) ? null : n;
-};
 
 export function datalist(id: string, options: string[]): HTMLDataListElement {
   return h('datalist', { id }, options.map((o) => h('option', { value: o })));

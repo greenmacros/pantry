@@ -1,7 +1,6 @@
 // App state for one signed-in household. Changes apply locally at once, go into an outbox kept in
 // localStorage, and are sent to the backend in order; failures caused by the network are retried later.
-// Quantities shown = the server's last confirmed qty + the deltas of events still waiting in the outbox.
-import { forecast, type Forecast } from '../core/forecast';
+import { normalizeName } from '../core/importList';
 import type { Household, Member, Product, ProductFields, ProductInput, Session, ShoppingItem, StockEvent } from '../core/types';
 import { BackendError, type Backend, type Change, type Op, type Snapshot } from './backend';
 import type { KV } from './memoryBackend';
@@ -28,8 +27,8 @@ export class Store {
   private unsubscribe: (() => void) | null = null;
   private retryTimer: ReturnType<typeof setTimeout> | null = null;
   private notifyQueued = false;
-  private fcCache: { key: number; map: Map<string, Forecast> } | null = null;
-  private version = 0;
+  /** The op being sent right now: it may already have reached the server, so it can't just be dropped. */
+  private sending: Op | null = null;
 
   constructor(readonly backend: Backend, readonly session: Session, private storage: KV | null, readonly householdId: string) {}
 
@@ -89,16 +88,9 @@ export class Store {
 
   /** Batched to one notification per microtask so a burst of changes renders once. */
   private notify() {
-    this.version++;
     if (this.notifyQueued) return;
     this.notifyQueued = true;
     queueMicrotask(() => { this.notifyQueued = false; this.listeners.forEach((fn) => fn()); });
-  }
-
-  qty(productId: string): number {
-    let q = this.products.get(productId)?.qty ?? 0;
-    for (const op of this.outbox) if (op.type === 'event.add' && op.event.product_id === productId) q += op.event.delta;
-    return Math.round(q * 1000) / 1000;
   }
 
   eventsOf(productId: string): StockEvent[] {
@@ -109,14 +101,16 @@ export class Store {
     return [...this.products.values()].filter((p) => !p.archived).sort((a, b) => a.name.localeCompare(b.name, 'ja'));
   }
 
-  forecast(productId: string): Forecast {
-    if (!this.fcCache || this.fcCache.key !== this.version) this.fcCache = { key: this.version, map: new Map() };
-    const hit = this.fcCache.map.get(productId);
-    if (hit) return hit;
-    const p = this.products.get(productId)!;
-    const f = forecast(p, this.qty(productId), this.eventsOf(productId), this.household, Date.now());
-    this.fcCache.map.set(productId, f);
-    return f;
+  /** Every purchase, newest first. */
+  purchases(): StockEvent[] {
+    return this.events.filter((e) => e.kind === 'purchase').sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at));
+  }
+
+  /** product id → its most recent purchase */
+  lastPurchases(): Map<string, StockEvent> {
+    const out = new Map<string, StockEvent>();
+    for (const e of this.purchases()) if (!out.has(e.product_id)) out.set(e.product_id, e);
+    return out;
   }
 
   findByBarcode(code: string): Product | undefined {
@@ -139,7 +133,7 @@ export class Store {
     // undoing an event the server never saw: just drop it from the queue
     if (op.type === 'event.delete') {
       const i = this.outbox.findIndex((o) => o.type === 'event.add' && o.event.id === op.id);
-      if (i >= 0) {
+      if (i >= 0 && this.outbox[i] !== this.sending) {
         this.outbox.splice(i, 1);
         this.events = this.events.filter((e) => e.id !== op.id);
         this.persist();
@@ -157,7 +151,7 @@ export class Store {
   private applyLocal(op: Op) {
     switch (op.type) {
       case 'product.create':
-        if (!this.products.has(op.product.id)) this.products.set(op.product.id, { ...op.product, qty: 0, rev: 0, created_at: new Date().toISOString() });
+        if (!this.products.has(op.product.id)) this.products.set(op.product.id, { ...op.product, rev: 0, created_at: new Date().toISOString() });
         break;
       case 'product.update': {
         const p = this.products.get(op.id);
@@ -198,6 +192,7 @@ export class Store {
     {
       while (this.outbox.length) {
         const op = this.outbox[0];
+        this.sending = op;
         try {
           const res = await this.backend.apply(op);
           this.outbox.shift();
@@ -216,6 +211,7 @@ export class Store {
           this.scheduleRetry();
           break;
         } finally {
+          this.sending = null;
           this.persist();
           this.notify();
         }
@@ -228,7 +224,7 @@ export class Store {
     this.retryTimer = setTimeout(() => { this.retryTimer = null; void this.flush(); }, RETRY_MS);
   }
 
-  /** Keeps the newest copy of a product: qty changes bump rev, so a lower rev is stale. */
+  /** Keeps the newest copy of a product: events bump rev, so a lower rev is stale. */
   private acceptProduct(p: Product) {
     const cur = this.products.get(p.id);
     if (!cur || p.rev >= cur.rev) this.products.set(p.id, p);
@@ -341,32 +337,42 @@ export class Store {
 
   /* ---------- helpers for the UI ---------- */
 
-  newEvent(productId: string, delta: number, kind: StockEvent['kind'], extra: { price?: number | null; store?: string | null } = {}): StockEvent {
-    return {
-      id: crypto.randomUUID(), household_id: this.householdId, product_id: productId, delta, kind,
-      price: extra.price ?? null, store: extra.store || null, user_id: this.session.userId, created_at: new Date().toISOString(),
+  /** The product with this name, registering it (or bringing it back if hidden) when needed. */
+  ensureProduct(name: string, store?: string | null): Product {
+    const found = [...this.products.values()].find((p) => normalizeName(p.name) === normalizeName(name));
+    const addStore = store && !found?.stores.includes(store) ? [store] : [];
+    if (!found) {
+      const id = crypto.randomUUID();
+      this.saveProduct({ id, household_id: this.householdId, name: name.trim().slice(0, 80), barcode: null, category: '', stores: addStore, note: '', archived: false });
+      return this.products.get(id)!;
+    }
+    if (found.archived || addStore.length) this.saveProduct({ ...found, archived: false, stores: [...found.stores, ...addStore] });
+    return this.products.get(found.id)!;
+  }
+
+  /**
+   * Bought: records when (and where), and takes the product off the shopping list.
+   * `item` is the list entry that was ticked, when it has no product of its own. Returns the undo.
+   */
+  buy(p: Product, where: string | null, item?: ShoppingItem): () => void {
+    const items = this.shopping.filter((s) => s.product_id === p.id || s.id === item?.id);
+    const event: StockEvent = {
+      id: crypto.randomUUID(), household_id: this.householdId, product_id: p.id, delta: items[0]?.qty ?? 1, kind: 'purchase',
+      price: null, store: where || null, user_id: this.session.userId, created_at: new Date().toISOString(),
+    };
+    this.dispatch({ type: 'event.add', event });
+    for (const s of items) this.dispatch({ type: 'shopping.delete', id: s.id });
+    return () => {
+      this.dispatch({ type: 'event.delete', id: event.id });
+      for (const s of items) this.dispatch({ type: 'shopping.add', item: s });
     };
   }
 
-  addEvent(productId: string, delta: number, kind: StockEvent['kind'], extra?: { price?: number | null; store?: string | null }): StockEvent | null {
-    if (!delta) return null;
-    const e = this.newEvent(productId, delta, kind, extra);
-    this.dispatch({ type: 'event.add', event: e });
-    return e;
-  }
-
-  /** Records a count: the difference from the current quantity becomes an adjustment. */
-  setCount(productId: string, count: number) {
-    const diff = Math.round((count - this.qty(productId)) * 1000) / 1000;
-    if (diff) this.addEvent(productId, diff, 'adjust');
-  }
-
   saveProduct(input: ProductInput) {
-    // whitelist: callers may pass a whole Product, but qty/rev/created_at belong to the server
+    // whitelist: callers may pass a whole Product, but rev/created_at belong to the server
     const fields: ProductFields = {
       id: input.id, household_id: input.household_id, name: input.name, barcode: input.barcode, category: input.category,
-      location: input.location, unit: input.unit, stores: input.stores, min_qty: input.min_qty, target_qty: input.target_qty,
-      note: input.note, archived: input.archived,
+      stores: input.stores, note: input.note, archived: input.archived,
       // new products go to the end of the manual order
       sort_order: input.sort_order ?? this.products.get(input.id)?.sort_order ?? this.nextSortOrder(),
     };

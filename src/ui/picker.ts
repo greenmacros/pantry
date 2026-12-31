@@ -1,5 +1,5 @@
 // Choose products from the list instead of typing: search, filter by store, tap to select.
-import { STATUS } from '../core/format';
+import { dayLabel } from '../core/format';
 import { normalizeName } from '../core/importList';
 import type { Product } from '../core/types';
 import type { Store } from '../data/store';
@@ -25,6 +25,7 @@ export function pickProducts(store: Store, o: PickOptions) {
   const stores = store.allStores();
   let filter = o.storeFilter && stores.includes(o.storeFilter) ? o.storeFilter : '';
   let query = '';
+  const last = store.lastPurchases();
   const chosen = new Set<string>();
 
   const search = h('input', { type: 'search', class: 'search', placeholder: '商品を検索', 'aria-label': '商品を検索',
@@ -52,7 +53,7 @@ export function pickProducts(store: Store, o: PickOptions) {
     const rows = items.map((p) => {
       const note = o.disabled?.(p) ?? null;
       const on = chosen.has(p.id);
-      const f = store.forecast(p.id);
+      const bought = last.get(p.id);
       return h('button', {
         class: `pick-row ${on ? 'on' : ''}`, disabled: !!note, 'aria-pressed': o.multiple ? String(on) : undefined,
         onClick: () => {
@@ -64,7 +65,7 @@ export function pickProducts(store: Store, o: PickOptions) {
         o.multiple ? h('span', { class: 'pick-check', 'aria-hidden': 'true' }) : null,
         h('span', { class: 'item-text' }, h('span', { class: 'nm' }, p.name),
           h('span', { class: 'meta' },
-            note ? h('span', {}, note) : h('span', { class: `state st-${f.status}` }, STATUS[f.status].label),
+            note ? h('span', {}, note) : bought ? h('span', {}, `前回 ${dayLabel(new Date(bought.created_at))}`) : null,
             p.stores.filter((s) => s !== filter).slice(0, 2).map((s) => storeTag(store.household, stores, s, 'mini')))));
     });
     // free text: whatever was typed in the search box, if nothing matches exactly

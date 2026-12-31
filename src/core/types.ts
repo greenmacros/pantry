@@ -1,10 +1,9 @@
+/** Only 'purchase' is recorded now; the others are rows left from when the app tracked stock. */
 export type EventKind = 'purchase' | 'consume' | 'adjust' | 'discard';
 
 export interface Household {
   id: string;
   name: string;
-  lead_days: number;
-  cover_days: number;
   stores: string[];
   /** store name → palette slot (0-7); stores without one get a slot by position */
   store_colors: Record<string, number>;
@@ -23,15 +22,10 @@ export interface Product {
   name: string;
   barcode: string | null;
   category: string;
-  location: string;
-  unit: string;
   /** Where it is usually bought, preferred first. */
   stores: string[];
-  /** Quantity as last confirmed by the server (pending local changes are added on top). */
-  qty: number;
+  /** Bumped by the server on every event, so a stale copy can be told apart. */
   rev: number;
-  min_qty: number;
-  target_qty: number | null;
   note: string;
   archived: boolean;
   /** Manual order (drag and drop); shared number line with shopping items. */
@@ -39,8 +33,8 @@ export interface Product {
   created_at: string;
 }
 
-/** The fields a person edits; qty/rev are owned by the server. */
-export type ProductFields = Omit<Product, 'qty' | 'rev' | 'created_at'>;
+/** The fields a person edits; rev is owned by the server. */
+export type ProductFields = Omit<Product, 'rev' | 'created_at'>;
 /** What callers pass to save: the position is assigned for new products when absent. */
 export type ProductInput = Omit<ProductFields, 'sort_order'> & { sort_order?: number };
 

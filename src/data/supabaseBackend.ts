@@ -5,8 +5,8 @@ import { BackendError, type Backend, type Change, type Op, type Snapshot } from 
 /** Postgres returns numeric columns as strings; normalise the rows the app uses. */
 const num = (v: unknown) => (v === null || v === undefined ? null : Number(v));
 const toProduct = (r: Record<string, unknown>): Product => ({
-  ...(r as unknown as Product), qty: Number(r.qty), rev: Number(r.rev), min_qty: Number(r.min_qty),
-  target_qty: num(r.target_qty), stores: (r.stores as string[] | null) ?? [], sort_order: Number(r.sort_order ?? 0),
+  ...(r as unknown as Product), rev: Number(r.rev),
+  stores: (r.stores as string[] | null) ?? [], sort_order: Number(r.sort_order ?? 0),
 });
 const toEvent = (r: Record<string, unknown>): StockEvent => ({ ...(r as unknown as StockEvent), delta: Number(r.delta), price: num(r.price) });
 const toItem = (r: Record<string, unknown>): ShoppingItem => ({ ...(r as unknown as ShoppingItem), qty: num(r.qty), sort_order: Number(r.sort_order ?? 0) });
@@ -126,7 +126,7 @@ export class SupabaseBackend implements Backend {
     const sb = this.sb;
     switch (op.type) {
       case 'product.create': {
-        // qty/rev/created_at are server-owned; ignoreDuplicates makes a retried create a no-op
+        // rev/created_at are server-owned; ignoreDuplicates makes a retried create a no-op
         await call(sb.from('products').upsert(op.product, { onConflict: 'id', ignoreDuplicates: true }));
         const row = await call(sb.from('products').select('*').eq('id', op.product.id).maybeSingle());
         return { product: row ? toProduct(row as Record<string, unknown>) : null };
