@@ -56,6 +56,7 @@ export interface ShoppingItem {
   product_id: string | null;
   name: string;
   qty: number | null;
+  note: string;
   store: string | null;
   sort_order: number;
   created_at: string;

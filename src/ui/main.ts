@@ -4,7 +4,7 @@ import type { Backend } from '../data/backend';
 import { createBackend } from '../data/config';
 import type { KV } from '../data/memoryBackend';
 import { Store } from '../data/store';
-import { h, toast, fill } from './dom';
+import { h, isSubmitKey, toast, fill } from './dom';
 import { renderHistory } from './history';
 import { renderProducts } from './products';
 import { registerSW } from './pwa';
@@ -118,7 +118,7 @@ function renderLogin(backend: Backend) {
     } finally { submit.disabled = false; }
   };
   submit.addEventListener('click', () => { void go(); });
-  for (const el of [email, password]) el.addEventListener('keydown', (e) => { if (e.key === 'Enter') void go(); });
+  for (const el of [email, password]) el.addEventListener('keydown', (e) => { if (isSubmitKey(e)) void go(); });
   draw();
 
   fill(app, h('main', { class: 'login' },
@@ -142,7 +142,8 @@ function renderShell(st: Store, backend: Backend) {
   const nav = h('nav', { class: 'tabs' });
   const title = h('h1', {});
 
-  const go = (t: Tab) => { tab = t; history.replaceState(null, '', `#${t}`); draw(); window.scrollTo(0, 0); };
+  let composing = false; // a Japanese conversion is in progress in this view
+  const go = (t: Tab) => { composing = false; tab = t; history.replaceState(null, '', `#${t}`); draw(); window.scrollTo(0, 0); };
 
   const draw = () => {
     title.textContent = st.household.name;
@@ -172,12 +173,17 @@ function renderShell(st: Store, backend: Backend) {
   };
 
   fill(app, h('header', { class: 'top' }, title, sync), view, nav);
-  // settings holds half-typed values: don't redraw it under the person's fingers, only refresh the header
-  st.subscribe(() => {
+  // redrawing replaces the search box, which would cut off a Japanese conversion halfway: wait until it is confirmed
+  view.addEventListener('compositionstart', () => { composing = true; });
+  view.addEventListener('compositionend', () => { composing = false; setTimeout(redraw); });
+  const redraw = () => {
+    if (composing) return;
     if (isDragging()) return; // redrawn when the drag ends
+    // settings holds half-typed values: don't redraw it under the person's fingers
     if (tab === 'settings' && view.contains(document.activeElement)) return;
     draw();
-  });
+  };
+  st.subscribe(redraw);
   onDragEnd(() => queueMicrotask(draw));
   window.addEventListener('online', () => { void st.reload().catch(() => {}); });
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') void st.reload().catch(() => {}); });

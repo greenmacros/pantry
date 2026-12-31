@@ -9,7 +9,7 @@ const toProduct = (r: Record<string, unknown>): Product => ({
   stores: (r.stores as string[] | null) ?? [], sort_order: Number(r.sort_order ?? 0),
 });
 const toEvent = (r: Record<string, unknown>): StockEvent => ({ ...(r as unknown as StockEvent), delta: Number(r.delta), price: num(r.price) });
-const toItem = (r: Record<string, unknown>): ShoppingItem => ({ ...(r as unknown as ShoppingItem), qty: num(r.qty), sort_order: Number(r.sort_order ?? 0) });
+const toItem = (r: Record<string, unknown>): ShoppingItem => ({ ...(r as unknown as ShoppingItem), qty: num(r.qty), note: (r.note as string | null) ?? '', sort_order: Number(r.sort_order ?? 0) });
 const toHousehold = (r: Record<string, unknown>): Household => ({
   ...(r as unknown as Household), stores: (r.stores as string[] | null) ?? [], store_colors: (r.store_colors as Record<string, number> | null) ?? {},
 });
@@ -122,6 +122,11 @@ export class SupabaseBackend implements Backend {
     };
   }
 
+  /** Row level security doesn't fail an update it forbids, it just changes nothing: report that instead of losing it quietly. */
+  private async changed(p: PromiseLike<{ data: { id: string }[] | null; error: PostgrestError | null }>) {
+    if (!(await call(p))?.length) throw new BackendError('変更する権限がないか、すでに削除されています', false);
+  }
+
   async apply(op: Op): Promise<{ product?: Product | null }> {
     const sb = this.sb;
     switch (op.type) {
@@ -144,6 +149,9 @@ export class SupabaseBackend implements Backend {
         }));
         return { product: row ? toProduct(row as Record<string, unknown>) : null };
       }
+      case 'event.update':
+        await this.changed(sb.from('stock_events').update(op.fields).eq('id', op.id).select('id'));
+        return {};
       case 'event.delete': {
         const row = await call(sb.rpc('delete_stock_event', { p_id: op.id }));
         return { product: row && (row as Record<string, unknown>).id ? toProduct(row as Record<string, unknown>) : null };
@@ -160,7 +168,7 @@ export class SupabaseBackend implements Backend {
         await call(sb.from('shopping_items').delete().eq('id', op.id));
         return {};
       case 'household.update':
-        await call(sb.from('households').update(op.fields).eq('id', op.id));
+        await this.changed(sb.from('households').update(op.fields).eq('id', op.id).select('id'));
         return {};
     }
   }
@@ -173,6 +181,9 @@ export class SupabaseBackend implements Backend {
         if (p.eventType !== 'DELETE') onChange({ table: 'products', type: 'upsert', row: toProduct(p.new) });
       })
       .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'stock_events', filter }, (p) => {
+        onChange({ table: 'stock_events', type: 'upsert', row: toEvent(p.new) });
+      })
+      .on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'stock_events', filter }, (p) => {
         onChange({ table: 'stock_events', type: 'upsert', row: toEvent(p.new) });
       })
       .on('postgres_changes', { event: '*', schema: 'public', table: 'shopping_items', filter }, (p) => {

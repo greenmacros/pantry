@@ -107,6 +107,11 @@ export class MemoryBackend implements Backend {
         result = { product: structuredClone(p) };
         break;
       }
+      case 'event.update': {
+        const e = db.events.find((x) => x.id === op.id);
+        if (e) Object.assign(e, op.fields);
+        break;
+      }
       case 'event.delete': {
         const i = db.events.findIndex((e) => e.id === op.id);
         if (i < 0) return { product: null };

@@ -68,9 +68,22 @@ describe('ui smoke (demo backend)', () => {
 
     // something new: typing its name registers it and puts it on the list
     btn('＋ 買うものを追加').click();
+    // a product ticked before typing is kept
+    [...document.querySelectorAll<HTMLButtonElement>('.sheet .pick-row')].find((r) => r.textContent?.includes('豆乳'))!.click();
     type(q<HTMLInputElement>('.sheet input[type=search]'), 'パン');
     btn('「パン」を追加', q('.sheet')).click(); await wait();
-    expect([...document.querySelectorAll('.shop-row .nm')].map((e) => e.textContent)).toContain('パン');
+    const listed = () => [...document.querySelectorAll('.shop-row .nm')].map((e) => e.textContent);
+    expect(listed()).toEqual(expect.arrayContaining(['パン', '豆乳']));
+
+    // how many, and a note
+    const shopRow = (name: string) => [...document.querySelectorAll<HTMLElement>('.shop-row')].find((r) => r.textContent?.includes(name))!;
+    shopRow('パン').querySelector<HTMLElement>('.item-main')!.click();
+    q('.sheet [aria-label="1つ増やす"]').click();
+    type(q<HTMLInputElement>('.sheet input'), '6枚切り');
+    btn('保存', q('.sheet')).click(); await wait();
+    expect(shopRow('パン').textContent).toContain('パン ×2');
+    expect(shopRow('パン').textContent).toContain('6枚切り');
+    btn('消す', shopRow('豆乳')).click(); await wait();
 
     // products: when it was last bought, and one tap to list it again
     btn('商品').click(); await wait();
@@ -85,7 +98,13 @@ describe('ui smoke (demo backend)', () => {
     search.focus();
     type(search, 'バナ');
     expect([...document.querySelectorAll('.card-row .nm')].map((e) => e.textContent)).toEqual(['バナナ']);
-    type(search, '');
+    // a sync in the middle of a Japanese conversion leaves the search box alone, and catches up afterwards
+    search.dispatchEvent(new Event('compositionstart', { bubbles: true }));
+    document.dispatchEvent(new Event('visibilitychange')); await wait(10);
+    expect(q('input[type=search]')).toBe(search);
+    search.dispatchEvent(new Event('compositionend', { bubbles: true })); await wait(10);
+    expect(q<HTMLInputElement>('input[type=search]').value).toBe('バナ');
+    type(q<HTMLInputElement>('input[type=search]'), '');
 
     // detail
     row('豆乳').querySelector<HTMLElement>('.item-main')!.click();
@@ -98,7 +117,31 @@ describe('ui smoke (demo backend)', () => {
     expect(q('.log-day').textContent).toBe('今日');
     expect([...document.querySelectorAll('.log-row .nm')].map((e) => e.textContent)).toEqual(['豆乳']);
     expect(q('.log-row').textContent).toContain('薬局');
-    btn('取消').click(); await wait();
+    // correct the day and the store
+    btn('編集').click();
+    const day = new Date(Date.now() - 3 * 86_400_000);
+    type(q<HTMLInputElement>('.sheet input[type=date]'), `${day.getFullYear()}-${String(day.getMonth() + 1).padStart(2, '0')}-${String(day.getDate()).padStart(2, '0')}`);
+    q<HTMLSelectElement>('.sheet select').value = 'コストコ';
+    btn('保存', q('.sheet')).click(); await wait();
+    expect(q('.log-day').textContent).toContain(`${day.getMonth() + 1}月${day.getDate()}日`);
+    expect(q('.log-row').textContent).toContain('コストコ');
+    // delete, change your mind, delete again
+    btn('編集').click(); btn('削除', q('.sheet')).click(); await wait();
+    expect(q('.log-row')).toBeNull();
+    btn('元に戻す').click(); await wait();
+    expect(q('.log-row')).not.toBeNull();
+    btn('編集').click(); btn('削除', q('.sheet')).click(); await wait();
     expect(q('.empty-state').textContent).toContain('まだ記録がありません');
+
+    // settings: confirming a conversion keeps the half-typed name
+    btn('設定').click(); await wait();
+    btn('‹ 設定').click(); await wait(); // it reopens on the page used last
+    btn('ふたりで使う').click(); await wait();
+    const name = q<HTMLInputElement>('input[aria-label="自分の表示名"]');
+    name.focus();
+    name.dispatchEvent(new Event('compositionstart', { bubbles: true }));
+    type(name, '花子');
+    name.dispatchEvent(new Event('compositionend', { bubbles: true })); await wait(10);
+    expect(q<HTMLInputElement>('input[aria-label="自分の表示名"]').value).toBe('花子');
   });
 });

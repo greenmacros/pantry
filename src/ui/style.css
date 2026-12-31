@@ -151,6 +151,12 @@ nav.tabs button[aria-current="page"] .badge { box-shadow: 0 0 0 2px var(--accent
 .check-btn:active { background: var(--c, var(--accent)); }
 .remove { border: 0; background: none; color: var(--muted); font-size: .8rem; padding: 0 10px; }
 
+.times { color: var(--accent); font-weight: 800; }
+.item-note { overflow-wrap: anywhere; }
+.counter { display: flex; align-items: center; justify-content: center; gap: 28px; margin: 6px 0 16px; }
+.count-value { font-size: 2.4rem; font-weight: 800; min-width: 2ch; text-align: center; font-variant-numeric: tabular-nums; }
+.round { width: 54px; height: 54px; border-radius: 50%; font-size: 1.6rem; padding: 0; }
+
 /* ---------- purchase log ---------- */
 .log-row { display: flex; align-items: center; gap: 4px; padding: 2px 8px 2px 4px; border-bottom: 1px solid var(--line); min-height: 56px; }
 .log-row:last-child { border-bottom: 0; }
@@ -184,7 +190,8 @@ ul.plain > li:last-child { border-bottom: 0; }
 
 /* ---------- sheets, toast ---------- */
 .overlay { position: fixed; inset: 0; z-index: 30; background: rgba(10, 15, 10, .45); display: flex; align-items: flex-end; justify-content: center; animation: fade .15s; }
-.sheet { background: var(--bg); width: 100%; max-width: 640px; max-height: 92dvh; overflow-y: auto; border-radius: 24px 24px 0 0; padding: 0 16px calc(20px + env(safe-area-inset-bottom)); animation: up .2s ease-out; }
+.sheet { background: var(--bg); width: 100%; max-width: 640px; max-height: 92%; overflow-y: auto; overscroll-behavior: contain; border-radius: 24px 24px 0 0; padding: 0 16px calc(20px + env(safe-area-inset-bottom)); animation: up .2s ease-out; }
+.sheet.tall { height: 92%; }
 .sheet-head { display: flex; align-items: center; justify-content: space-between; position: sticky; top: 0; background: var(--bg); padding: 14px 0 8px; z-index: 1; }
 .sheet-head::before { content: ''; position: absolute; top: 6px; left: 50%; width: 36px; height: 4px; margin-left: -18px; border-radius: 99px; background: var(--line); }
 .sheet-head h2 { margin: 0; font-size: 1.1rem; }
@@ -217,6 +224,8 @@ ul.plain > li:last-child { border-bottom: 0; }
 /* ---------- product picker ---------- */
 .add-wide { display: block; width: 100%; min-height: 52px; margin: 2px 0 14px; border: 2px dashed color-mix(in oklab, var(--accent) 45%, var(--line));
   background: var(--accent-soft); color: var(--accent); font-weight: 800; border-radius: var(--radius); font-size: .98rem; }
+/* stays under the sheet's title while the results scroll */
+.pick-search { position: sticky; top: 58px; z-index: 1; background: var(--bg); padding: 2px 0 6px; }
 .pick-list { display: flex; flex-direction: column; gap: 6px; margin-top: 4px; padding-bottom: 8px; }
 .pick-row { display: flex; align-items: center; gap: 12px; width: 100%; text-align: left; padding: 10px 12px; min-height: 58px;
   background: var(--surface); border: 1px solid var(--line); border-radius: 14px; }

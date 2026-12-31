@@ -7,10 +7,6 @@ import { scan } from './scanner';
 import { storeSlot, storeTag, tint } from './colors';
 import { addStoreDialog } from './stores';
 
-/** The server only lets people take back their own records, within a day. */
-export const canUndo = (store: Store, e: StockEvent) =>
-  e.user_id === store.session.userId && Date.now() - new Date(e.created_at).getTime() < 86_400_000;
-
 /* ---------- detail ---------- */
 
 export function openProduct(store: Store, id: string) {
@@ -42,7 +38,7 @@ export function openProduct(store: Store, id: string) {
           h('li', {},
             h('span', { class: 'log-day' }, dayLabel(new Date(e.created_at))),
             h('span', { class: 'muted grow' }, [e.store ?? '', e.delta !== 1 ? `×${qtyFmt(e.delta)}` : '', e.price !== null ? yen(e.price) : '', who(e.user_id)].filter(Boolean).join(' · ')),
-            canUndo(store, e) ? h('button', { class: 'ghost small', 'aria-label': '取り消す', onClick: () => store.dispatch({ type: 'event.delete', id: e.id }) }, '取消') : null)))
+            h('button', { class: 'text-btn small', 'aria-label': 'この記録を編集', onClick: () => editPurchase(store, e) }, '編集'))))
           : h('p', { class: 'muted' }, '買い物リストで「買った」にすると、ここに残ります。')),
     );
   };
@@ -50,6 +46,38 @@ export function openProduct(store: Store, id: string) {
   const observer = new MutationObserver(() => { if (!sh.el.isConnected) { off(); observer.disconnect(); } });
   observer.observe(document.body, { childList: true });
   render();
+}
+
+const isoDay = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+
+/** Corrects when or where something was bought (ticked a day late, at another store…), or deletes the record. */
+export function editPurchase(store: Store, e: StockEvent) {
+  const name = store.products.get(e.product_id)?.name ?? '記録';
+  const sh = sheet(`${name} の記録`);
+  const old = new Date(e.created_at);
+  const date = h('input', { type: 'date', value: isoDay(old), max: isoDay(new Date()) });
+  const stores = [...new Set([...store.allStores(), ...(e.store ? [e.store] : [])])];
+  const where = h('select', {}, h('option', { value: '' }, '—'), stores.map((s) => h('option', { value: s }, s)));
+  where.value = e.store ?? '';
+  const save = () => {
+    const [y, m, d] = date.value.split('-').map(Number);
+    if (!y || !m || !d || date.value > isoDay(new Date())) { date.focus(); toast('日付を確認してください'); return; }
+    // same time of day, never in the future
+    const at = new Date(old);
+    at.setFullYear(y, m - 1, d);
+    const created_at = date.value === isoDay(old) ? e.created_at : new Date(Math.min(at.getTime(), Date.now())).toISOString();
+    store.dispatch({ type: 'event.update', id: e.id, fields: { created_at, store: where.value || null } });
+    sh.close();
+    toast('保存しました');
+  };
+  add(sh.body, h('div', { class: 'grid' }, field('買った日', date), field('お店', where)),
+    h('div', { class: 'bar between' },
+      h('button', { class: 'danger', onClick: () => {
+        const undo = store.deletePurchase(e);
+        sh.close();
+        toast(`${name} の記録を削除しました`, { label: '元に戻す', fn: undo });
+      } }, '削除'),
+      h('button', { class: 'primary', onClick: save }, '保存')));
 }
 
 /** Bought: recorded and off the list in one tap, with an undo. */

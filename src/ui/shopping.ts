@@ -3,7 +3,7 @@ import { qtyFmt } from '../core/format';
 import type { Product, ShoppingItem } from '../core/types';
 import type { SortRef, Store } from '../data/store';
 import { storeSlot, storeTag, tint } from './colors';
-import { fill, h, toast } from './dom';
+import { add, field, fill, h, sheet, toast } from './dom';
 import { pickProducts } from './picker';
 import { grip, sortable } from './sortable';
 import { addStoreDialog } from './stores';
@@ -42,6 +42,26 @@ function needs(store: Store): Need[] {
 
 export const needCount = (store: Store) => needs(store).length;
 
+/** How many, and a note for whoever is at the store. */
+function editItem(store: Store, n: Need) {
+  const sh = sheet(n.name);
+  let qty = n.item.qty ?? 1;
+  const count = h('span', { class: 'count-value', 'aria-live': 'polite' });
+  const less = h('button', { class: 'round', 'aria-label': '1つ減らす', onClick: () => { qty = Math.max(1, qty - 1); draw(); } }, '−');
+  const draw = () => { count.textContent = qtyFmt(qty); less.disabled = qty <= 1; };
+  draw();
+  const note = h('input', { type: 'text', value: n.item.note ?? '', maxlength: 100, placeholder: '例: 低脂肪のほう' });
+  add(sh.body,
+    h('div', { class: 'counter' }, less, count, h('button', { class: 'round', 'aria-label': '1つ増やす', onClick: () => { qty += 1; draw(); } }, '+')),
+    field('メモ', note),
+    h('div', { class: 'bar between' },
+      n.product ? h('button', { class: 'text-btn', onClick: () => { sh.close(); openProduct(store, n.product!.id); } }, '商品を見る') : h('span'),
+      h('button', { class: 'primary', onClick: () => {
+        store.dispatch({ type: 'shopping.update', id: n.item.id, fields: { qty: qty > 1 ? qty : null, note: note.value.trim() } });
+        sh.close();
+      } }, '保存')));
+}
+
 export function renderShopping(store: Store, root: HTMLElement) {
   const all = needs(store);
   const stores = store.allStores();
@@ -62,11 +82,11 @@ export function renderShopping(store: Store, root: HTMLElement) {
   const row = (n: Need) => h('div', { class: 'shop-row', 'data-id': `${n.ref.kind}:${n.ref.id}` },
     grip(n.name),
     h('button', { class: 'check-btn', 'aria-label': `${n.name} を買った`, onClick: () => bought(n) }),
-    h('button', { class: 'item-main', onClick: () => { if (n.product) openProduct(store, n.product.id); } },
+    h('button', { class: 'item-main', onClick: () => editItem(store, n) },
       h('span', { class: 'item-text' },
-        h('span', { class: 'nm' }, n.name),
+        h('span', { class: 'nm' }, n.name, n.item.qty ? h('span', { class: 'times' }, ` ×${qtyFmt(n.item.qty)}`) : null),
         h('span', { class: 'meta' },
-          n.item.qty ? h('span', {}, `×${qtyFmt(n.item.qty)}`) : null,
+          n.item.note ? h('span', { class: 'item-note' }, n.item.note) : null,
           // other places it can be bought
           n.stores.filter((s) => s !== (ui.store || n.stores[0])).map((s) => storeTag(store.household, stores, s, 'mini'))))),
     h('button', { class: 'remove', 'aria-label': `${n.name} をリストから消す`, onClick: () => remove(n) }, '消す'));

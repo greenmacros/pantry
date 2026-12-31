@@ -1,7 +1,7 @@
 // Barcode scanning with the camera. Uses the browser's BarcodeDetector where it exists (Android Chrome),
 // otherwise a WebAssembly build of ZXing (iPhone Safari). Both are loaded only when the scanner opens.
 import type { Store } from '../data/store';
-import { add, h, sheet } from './dom';
+import { add, fitAboveKeyboard, h, isSubmitKey, sheet } from './dom';
 import { assignBarcode, newProduct, openProduct } from './product';
 import { pickProducts } from './picker';
 
@@ -35,6 +35,7 @@ export function scan(onCode: (code: string) => void) {
     stopped = true;
     stream?.getTracks().forEach((t) => t.stop());
     overlay.remove();
+    stopFitting();
     document.removeEventListener('keydown', onKey);
   };
   const done = (code: string) => {
@@ -44,13 +45,14 @@ export function scan(onCode: (code: string) => void) {
     onCode(code);
   };
   const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') close(); };
-  manual.addEventListener('keydown', (e) => { if (e.key === 'Enter' && manual.value.trim()) done(manual.value.trim()); });
+  manual.addEventListener('keydown', (e) => { if (isSubmitKey(e) && manual.value.trim()) done(manual.value.trim()); });
   const overlay = h('div', { class: 'scanner', role: 'dialog', 'aria-label': 'バーコード読み取り' },
     h('div', { class: 'scan-view' }, video, h('div', { class: 'scan-frame' })),
     msg,
     h('div', { class: 'bar scan-bar' }, manual,
       h('button', { onClick: () => { if (manual.value.trim()) done(manual.value.trim()); } }, 'OK'),
       h('button', { onClick: close }, '閉じる')));
+  const stopFitting = fitAboveKeyboard(overlay);
   document.body.append(overlay);
   document.addEventListener('keydown', onKey);
 

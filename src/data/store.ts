@@ -29,6 +29,8 @@ export class Store {
   private notifyQueued = false;
   /** The op being sent right now: it may already have reached the server, so it can't just be dropped. */
   private sending: Op | null = null;
+  /** Counts changes confirmed by the server, to notice when a snapshot was taken before one of them. */
+  private confirmed = 0;
 
   constructor(readonly backend: Backend, readonly session: Session, private storage: KV | null, readonly householdId: string) {}
 
@@ -61,7 +63,14 @@ export class Store {
 
   async reload(): Promise<void> {
     const since = new Date(Date.now() - HISTORY_DAYS * 86_400_000).toISOString();
-    const snap = await this.backend.load(this.householdId, since);
+    let snap: Snapshot;
+    let before: number;
+    let tries = 0;
+    // something changed while loading: this snapshot may be older than what is on screen, so fetch again
+    do {
+      before = this.confirmed;
+      snap = await this.backend.load(this.householdId, since);
+    } while (before !== this.confirmed && ++tries < 5);
     this.online = true;
     this.setSnapshot(snap);
     this.persist();
@@ -75,9 +84,12 @@ export class Store {
     this.products = new Map(s.products.map((p) => [p.id, p]));
     this.events = s.events.slice().sort((a, b) => a.created_at.localeCompare(b.created_at));
     this.shopping = s.shopping;
-    for (const op of this.outbox) this.applyLocal(op);
+    this.replayOutbox();
     this.notify();
   }
+
+  /** Puts this device's unsent changes back on top of data that came from the server. */
+  private replayOutbox() { for (const op of this.outbox) this.applyLocal(op); }
 
   /* ---------- reading ---------- */
 
@@ -161,6 +173,9 @@ export class Store {
       case 'event.add':
         if (!this.events.some((e) => e.id === op.event.id)) this.events.push(op.event);
         break;
+      case 'event.update':
+        this.events = this.events.map((e) => (e.id === op.id ? { ...e, ...op.fields } : e));
+        break;
       case 'event.delete':
         this.events = this.events.filter((e) => e.id !== op.id);
         break;
@@ -196,7 +211,8 @@ export class Store {
         try {
           const res = await this.backend.apply(op);
           this.outbox.shift();
-          if (res.product) this.acceptProduct(res.product);
+          this.confirmed++;
+          if (res.product) { this.acceptProduct(res.product); this.replayOutbox(); }
           this.online = true;
         } catch (e) {
           if (e instanceof BackendError && !e.retry) {
@@ -231,19 +247,22 @@ export class Store {
   }
 
   private onChange(c: Change) {
+    this.confirmed++;
     switch (c.table) {
       case 'products': this.acceptProduct(c.row); break;
       case 'stock_events':
         if (c.type === 'delete') this.events = this.events.filter((e) => e.id !== c.id);
-        else if (!this.events.some((e) => e.id === c.row.id)) this.events.push(c.row);
+        else this.events = [...this.events.filter((e) => e.id !== c.row.id), c.row];
         break;
       case 'shopping_items':
         if (c.type === 'delete') this.shopping = this.shopping.filter((s) => s.id !== c.id);
-        else if (!this.shopping.some((s) => s.id === c.row.id)) this.shopping.push(c.row);
+        else if (this.shopping.some((s) => s.id === c.row.id)) this.shopping = this.shopping.map((s) => (s.id === c.row.id ? c.row : s));
+        else this.shopping.push(c.row);
         break;
       case 'households': this.household = c.row; break;
       case 'household_members': void this.reload().catch(() => {}); return;
     }
+    this.replayOutbox();
     this.persist();
     this.notify();
   }
@@ -300,7 +319,7 @@ export class Store {
   addShoppingItem(x: { product_id?: string | null; name: string; store?: string | null; qty?: number | null }): ShoppingItem {
     const item: ShoppingItem = {
       id: crypto.randomUUID(), household_id: this.householdId, product_id: x.product_id ?? null, name: x.name,
-      qty: x.qty ?? null, store: x.store || null, sort_order: this.nextSortOrder(), created_at: new Date().toISOString(),
+      qty: x.qty ?? null, note: '', store: x.store || null, sort_order: this.nextSortOrder(), created_at: new Date().toISOString(),
     };
     this.dispatch({ type: 'shopping.add', item });
     return item;
@@ -366,6 +385,13 @@ export class Store {
       this.dispatch({ type: 'event.delete', id: event.id });
       for (const s of items) this.dispatch({ type: 'shopping.add', item: s });
     };
+  }
+
+  /** Deletes a purchase record. Returns the undo. */
+  deletePurchase(e: StockEvent): () => void {
+    this.dispatch({ type: 'event.delete', id: e.id });
+    // the server signs a restored record with whoever restores it
+    return () => this.dispatch({ type: 'event.add', event: { ...e, user_id: this.session.userId } });
   }
 
   saveProduct(input: ProductInput) {

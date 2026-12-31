@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import { MemoryBackend, type KV } from '../src/data/memoryBackend';
+import type { Change } from '../src/data/backend';
 import { Store } from '../src/data/store';
 import type { ProductFields, ProductInput } from '../src/core/types';
 
@@ -118,6 +119,54 @@ describe('Store', () => {
     undo();
     expect(store.pendingCount()).toBe(0);
     expect(store.purchases()).toHaveLength(0);
+  });
+
+  it('a snapshot taken before a tick does not bring the item back', async () => {
+    store.addShoppingItem({ product_id: pid, name: '牛乳' });
+    await store.flush();
+    const load = backend.load.bind(backend);
+    let release!: () => void;
+    const gate = new Promise<void>((r) => { release = r; });
+    backend.load = async (id, since) => { const snap = await load(id, since); await gate; return snap; };
+    const reloading = store.reload();
+    await tick();
+    store.buy(store.products.get(pid)!, null);
+    await store.flush();
+    release();
+    await reloading;
+    expect(store.shopping).toHaveLength(0);
+    expect(store.purchases()).toHaveLength(1);
+  });
+
+  it("a partner's edit arrives live, but does not override an unsent change here", async () => {
+    let send!: (c: Change) => void;
+    backend.subscribe = ((_: string, cb: (c: Change) => void) => { send = cb; return () => {}; }) as typeof backend.subscribe;
+    const other = new Store(backend, store.session, new MemKV(), store.householdId);
+    await other.start();
+    const item = other.addShoppingItem({ name: 'パン' });
+    await other.flush();
+    send({ table: 'shopping_items', type: 'upsert', row: { ...item, sort_order: 99, note: '6枚切り' } });
+    expect([other.shopping[0].sort_order, other.shopping[0].note]).toEqual([99, '6枚切り']);
+    backend.offline = true;
+    other.dispatch({ type: 'shopping.delete', id: item.id });
+    send({ table: 'shopping_items', type: 'upsert', row: { ...item, sort_order: 5 } });
+    expect(other.shopping).toHaveLength(0);
+    other.stop();
+  });
+
+  it('a purchase record can be corrected, deleted and restored', async () => {
+    store.buy(store.products.get(pid)!, 'スーパ');
+    const at = '2026-12-01T03:00:00.000Z';
+    store.dispatch({ type: 'event.update', id: store.purchases()[0].id, fields: { store: '薬局', created_at: at } });
+    await store.flush(); await store.reload();
+    const e = store.purchases()[0];
+    expect([e.store, e.created_at]).toEqual(['薬局', at]);
+    const undo = store.deletePurchase(e);
+    await store.flush(); await store.reload();
+    expect(store.purchases()).toHaveLength(0);
+    undo();
+    await store.flush(); await store.reload();
+    expect(store.purchases().map((x) => [x.store, x.created_at])).toEqual([['薬局', at]]);
   });
 
   it('ensureProduct reuses a product by name, brings back hidden ones, and registers new ones', () => {

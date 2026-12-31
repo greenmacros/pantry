@@ -4,7 +4,7 @@ import type { StockEvent } from '../core/types';
 import type { Store } from '../data/store';
 import { storeTag } from './colors';
 import { fill, h } from './dom';
-import { canUndo, openProduct } from './product';
+import { editPurchase, openProduct } from './product';
 
 const PAGE = 100;
 let shown = PAGE;
@@ -31,8 +31,7 @@ export function renderHistory(store: Store, root: HTMLElement) {
         h('span', { class: 'meta' },
           e.store ? storeTag(store.household, stores, e.store, 'mini') : null,
           [e.delta !== 1 ? `×${qtyFmt(e.delta)}` : '', e.price !== null ? yen(e.price) : '', who(e.user_id)].filter(Boolean).join(' · ')))),
-    canUndo(store, e) ? h('button', { class: 'remove', 'aria-label': `${store.products.get(e.product_id)?.name ?? ''} の記録を取り消す`,
-      onClick: () => store.dispatch({ type: 'event.delete', id: e.id }) }, '取消') : null);
+    h('button', { class: 'remove', 'aria-label': `${store.products.get(e.product_id)?.name ?? ''} の記録を編集`, onClick: () => editPurchase(store, e) }, '編集'));
 
   fill(root,
     [...days].map(([label, es]) => h('section', { class: 'store-group' },

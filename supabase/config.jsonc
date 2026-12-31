@@ -5,8 +5,8 @@
     // the deployed app; also the allow-list for redirects
     "site_url": "https://greenmacros.github.io/pantry/",
     "additional_redirect_urls": ["https://greenmacros.github.io/pantry/", "http://localhost:5173/"],
-    // set to false once both people have an account
-    "enable_signup": true,
+    // both people have an account; set to true to let someone new register
+    "enable_signup": false,
     "minimum_password_length": 8,
     "email": {
       // email + password without confirmation mails: Supabase's built-in mailer only reaches team members

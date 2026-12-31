@@ -115,10 +115,22 @@ describe('RLS: households are isolated', () => {
     await fails(as(B, `select accept_invite('nope', 'び')`));
   });
 
-  it('only your own recent events can be undone', async () => {
-    const [ev] = await as<{ id: string }>(A, `select id from stock_events where user_id = $1 limit 1`, [A]);
-    const deleted = await as(C, `delete from stock_events where id = $1 returning id`, [ev.id]);
-    expect(deleted).toHaveLength(0);
+  it('either member can correct or delete a purchase; outsiders and other columns cannot', async () => {
+    const id = crypto.randomUUID();
+    await as(A, `select add_stock_event($1, $2, $3, 1, 'purchase', null, 'スーパー', now() - interval '9 days')`, [id, houseA, productA]);
+    const sql = `update stock_events set store = '薬局', created_at = now() - interval '3 days' where id = $1 returning store`;
+    expect(await as(B, sql, [id])).toHaveLength(0);
+    expect(await as(C, sql, [id])).toEqual([{ store: '薬局' }]);
+    await fails(as(C, `update stock_events set created_at = now() + interval '2 days' where id = $1`, [id]));
+    await fails(as(C, `update stock_events set delta = 5 where id = $1`, [id]));
+    expect(await as(B, `delete from stock_events where id = $1 returning id`, [id])).toHaveLength(0);
+    expect(await as(C, `delete from stock_events where id = $1 returning id`, [id])).toHaveLength(1);
+  });
+
+  it('a member can change the stores, an outsider cannot', async () => {
+    const sql = `update households set stores = '{薬局}' where id = $1 returning stores`;
+    expect(await as(C, sql, [houseA])).toEqual([{ stores: ['薬局'] }]);
+    expect(await as(B, sql, [houseA])).toHaveLength(0);
   });
 
   it('the owner can remove a member, who then loses access', async () => {

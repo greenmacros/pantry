@@ -8,7 +8,7 @@ import { addToShopping, newProduct, openProduct } from './product';
 import { scanToFind } from './scanner';
 import { grip, sortable } from './sortable';
 
-const ui = { query: '', store: '', sort: 'name' as 'name' | 'category' | 'manual' };
+const ui = { query: '', store: '', sort: 'name' as 'name' | 'category' | 'last' | 'manual' };
 
 export function renderProducts(store: Store, root: HTMLElement) {
   const stores = store.allStores();
@@ -24,6 +24,9 @@ export function renderProducts(store: Store, root: HTMLElement) {
     const items = store.activeProducts().filter((p) =>
       (!q || normalizeName(p.name).includes(q) || p.barcode === ui.query.trim()) && (!ui.store || p.stores.includes(ui.store)));
     if (ui.sort === 'manual') items.sort((a, b) => a.sort_order - b.sort_order || a.name.localeCompare(b.name, 'ja'));
+    // longest ago first, so what hasn't been bought in a while is on top; never bought goes last
+    const at = (id: string) => (last.has(id) ? Date.parse(last.get(id)!.created_at) : Infinity);
+    if (ui.sort === 'last') items.sort((a, b) => (at(a.id) === at(b.id) ? 0 : at(a.id) - at(b.id)));
     // no category goes last
     if (ui.sort === 'category') items.sort((a, b) => Number(!a.category) - Number(!b.category) || a.category.localeCompare(b.category, 'ja'));
 
@@ -67,7 +70,7 @@ export function renderProducts(store: Store, root: HTMLElement) {
       stores.map((s) => h('button', { class: 'chip-btn store-chip', style: tint(storeSlot(store.household, stores, s)), 'aria-pressed': String(ui.store === s),
         onClick: () => { ui.store = s; redraw(); } }, s))) : null,
     h('div', { class: 'sortbar' }, h('span', { class: 'muted' }, '並び順'),
-      h('div', { class: 'seg' }, ([['name', '名前'], ['category', 'カテゴリ'], ['manual', '手動']] as const).map(([v, label]) =>
+      h('div', { class: 'seg' }, ([['name', '名前'], ['category', 'カテゴリ'], ['last', '前回が古い'], ['manual', '手動']] as const).map(([v, label]) =>
         h('button', { 'aria-pressed': String(ui.sort === v), onClick: () => { ui.sort = v; redraw(); } }, label)))),
     list);
   // in manual order, drag the grip to move a product (only among the ones currently shown)

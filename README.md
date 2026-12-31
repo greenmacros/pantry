@@ -4,7 +4,8 @@
 
 - 商品の登録（名前・バーコード・よく買うお店）、メモアプリのリストの取り込み
 - 商品の一覧から買い物リストへ追加（お店ごとに表示、「今いるお店」で絞り込み）
-- 買ったら1タップでリストから消え、いつ・どこで買ったかが「記録」に残る
+- リストの商品をタップすると数とメモを付けられる
+- 買ったら1タップでリストから消え、いつ・どこで買ったかが「記録」に残る（日付とお店は後から直せる）
 - オフラインでも動き、つながったら同期
 
 Stack: Vite + TypeScript (no framework), Supabase (Postgres + RLS + Auth + Realtime), GitHub Pages.
@@ -24,13 +25,13 @@ npm run build
 
 1. Supabase アカウントを作成し、ターミナルで `npx supabase login`。
 2. プロジェクト作成（リージョン Tokyo）とリンク: `npx supabase projects create pantry --region ap-northeast-1 ...` → `npx supabase link --project-ref <ref>`
-3. スキーマ: `npx supabase db push`
-4. 認証設定: `npx supabase config push`（`supabase/config.toml` の `[auth]`: メール確認オフ、サイト URL）
+3. スキーマ: `npx supabase db push --remote`
+4. 認証設定: `npx supabase config push`（`supabase/config.jsonc` の `[auth]`: メール確認オフ、サイト URL）
 5. `npx supabase projects api-keys --project-ref <ref>` の URL と anon key を
    - ローカル: `.env.local` に `VITE_SUPABASE_URL=...` / `VITE_SUPABASE_ANON_KEY=...`
    - GitHub: リポジトリの Actions **Variables** に同じ名前で登録
    （anon key は公開前提のキー。データは RLS で世帯メンバーだけに制限。service_role key は使わないこと）
-6. ふたりとも登録が済んだら `config.toml` の `enable_signup = false` にして `config push`。
+6. ふたりとも登録が済んだら `supabase/config.jsonc` の `enable_signup = false` にして `config push`。
 
 ## 使い方の流れ
 

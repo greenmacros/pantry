@@ -22,6 +22,7 @@ export interface PickOptions {
 
 export function pickProducts(store: Store, o: PickOptions) {
   const sh = sheet(o.title);
+  sh.el.classList.add('tall'); // same height however few results, so the search box stays put while typing
   const stores = store.allStores();
   let filter = o.storeFilter && stores.includes(o.storeFilter) ? o.storeFilter : '';
   let query = '';
@@ -39,10 +40,11 @@ export function pickProducts(store: Store, o: PickOptions) {
     stores.map((s) => h('button', { class: 'chip-btn store-chip', style: tint(storeSlot(store.household, stores, s)), 'aria-pressed': String(filter === s),
       onClick: () => { filter = s; drawChips(); drawList(); } }, s)));
 
+  const pickChosen = () => o.onPick([...chosen].map((id) => store.products.get(id)!).filter(Boolean));
   const drawFooter = () => {
     if (!o.multiple) return;
     fill(footer, h('button', { class: 'primary big-btn', disabled: !chosen.size, onClick: () => {
-      o.onPick([...chosen].map((id) => store.products.get(id)!).filter(Boolean));
+      pickChosen();
       sh.close();
     } }, o.confirmLabel ? o.confirmLabel(chosen.size) : `${chosen.size}件を追加`));
   };
@@ -73,11 +75,16 @@ export function pickProducts(store: Store, o: PickOptions) {
     const exact = items.some((p) => normalizeName(p.name) === normalizeName(typed));
     fill(list,
       rows.length ? rows : h('p', { class: 'empty-state' }, '該当する商品がありません'),
-      o.freeText && typed && !exact ? h('button', { class: 'pick-row free', onClick: () => { o.freeText!.onAdd(typed, filter); sh.close(); } },
+      o.freeText && typed && !exact ? h('button', { class: 'pick-row free', onClick: () => {
+        // keep what was already ticked
+        if (chosen.size) pickChosen();
+        o.freeText!.onAdd(typed, filter);
+        sh.close();
+      } },
         h('span', { class: 'item-text' }, h('span', { class: 'nm' }, `「${typed}」を追加`), h('span', { class: 'meta' }, o.freeText.label))) : null,
       o.freeText && !typed ? h('p', { class: 'muted center' }, '一覧にない物は、検索欄に名前を入れると追加できます') : null);
   };
 
-  add(sh.body, search, stores.length ? chips : null, list, footer);
+  add(sh.body, h('div', { class: 'pick-search' }, search), stores.length ? chips : null, list, footer);
   drawChips(); drawList(); drawFooter();
 }

@@ -2,7 +2,7 @@
 import { normalizeName } from '../core/importList';
 import type { Store } from '../data/store';
 import { SLOTS, SLOT_NAMES, storeSlot, tint } from './colors';
-import { add, h, sheet, toast } from './dom';
+import { add, h, isSubmitKey, sheet, toast } from './dom';
 
 /** Adds `name` to the household's stores (no-op if it exists, ignoring width/case). Returns the stored name. */
 export function ensureStore(store: Store, name: string, slot?: number): string {
@@ -36,7 +36,7 @@ export function addStoreDialog(store: Store, onAdded?: (name: string) => void) {
     toast(`${name} を追加しました`);
     onAdded?.(name);
   };
-  input.addEventListener('keydown', (e) => { if (e.key === 'Enter') save(); });
+  input.addEventListener('keydown', (e) => { if (isSubmitKey(e)) save(); });
   add(sh.body, h('label', {}, '名前', input), h('label', {}, '色'), swatches,
     h('div', { class: 'bar end' }, h('button', { class: 'primary', onClick: save }, '追加')));
   input.focus();

@@ -6,10 +6,11 @@ export type Op =
   | { type: 'product.create'; product: ProductFields }
   | { type: 'product.update'; id: string; fields: Partial<ProductFields> }
   | { type: 'event.add'; event: StockEvent }
+  | { type: 'event.update'; id: string; fields: Pick<StockEvent, 'store' | 'created_at'> }
   | { type: 'event.delete'; id: string }
   | { type: 'shopping.add'; item: ShoppingItem }
   | { type: 'shopping.delete'; id: string }
-  | { type: 'shopping.update'; id: string; fields: Partial<Pick<ShoppingItem, 'sort_order' | 'qty' | 'name' | 'store'>> }
+  | { type: 'shopping.update'; id: string; fields: Partial<Pick<ShoppingItem, 'sort_order' | 'qty' | 'note' | 'name' | 'store'>> }
   | { type: 'household.update'; id: string; fields: Partial<Pick<Household, 'name' | 'stores' | 'store_colors'>> };
 
 export interface Snapshot {
